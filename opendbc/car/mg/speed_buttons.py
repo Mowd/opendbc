@@ -9,7 +9,7 @@ Stock switch behavior (MG HS and ZS rlogs): a tap acts ~20-70 ms after it is rel
 to the next multiple of 5 km/h (63 -> 60, 33 -> 35); holding a switch steps 1 km/h every 0.2 s after ~0.6 s,
 so only taps are used. The switches do nothing in Standby, and the lowest set speed is 30 km/h.
 On an MG ZS on-ramp the ACC also ignored three taps in a row with nothing else different (50 -> 45 km/h at 51 km/h,
-Active), right after 16 accepted ones, so ignored taps only pause it for a while.
+Active), right after 16 accepted ones, so ignored taps only pause it for a moment.
 With the gas pressed (Override) a tap moves it more than one step: MG ZS route 16, the driver pressed the gas during a
 tap up and the set speed went 35 -> 40 -> 45 -> 50 within 0.1 s. Such a tap is not checked; before, it turned the taps
 off for the rest of the drive, and two leads braking hard later on got no help (stock FCW, then stock AEB).
@@ -29,7 +29,11 @@ TAP_TIMEOUT_FRAMES = 17  # ~0.5 s for the set speed to change before the next ta
 MAX_IGNORED_TAPS = 3  # taps in a row that didn't change the set speed before pausing
 # 100 Hz control frames:
 DRIVER_HOLDOFF_FRAMES = 200  # 2 s after the driver touches a cruise switch
-IGNORED_PAUSE_FRAMES = 1000  # 10 s pause after MAX_IGNORED_TAPS ignored taps
+# pause after MAX_IGNORED_TAPS ignored taps. 10 s was too long: MG ZS route 41, three taps up after a curve were
+# ignored and the set speed stayed at 45 km/h on the straight until the driver pressed the gas 7 s later. The MG ZS
+# ignores ~14% of the taps (17 of 124 in 4 routes, the MG HS none of 120), in streaks, with the same frames the
+# ACC accepts at other times and while it accepts the driver's own presses: keep retrying every couple of seconds
+IGNORED_PAUSE_FRAMES = 200  # 2 s
 # a noisy target near a 5 km/h step tapped -/+/- within 0.7 s through S-curves: wait before tapping back
 UP_AFTER_DOWN_FRAMES = 300  # 3 s
 DOWN_AFTER_UP_FRAMES = 100  # 1 s, lowering for a curve matters more
