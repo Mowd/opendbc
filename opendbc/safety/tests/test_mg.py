@@ -307,19 +307,28 @@ class TestMGZSSafety(TestMGNonEVSafety):
       self.assertTrue(self._rx(msg))
 
   def test_rx_checksums(self):
-    for make_msg in (self._speed_msg, self._torque_driver_msg):
+    self._reset_safety_hooks()
+    self.assertTrue(self._rx(self._speed_msg(0)))
+    msg = self._speed_msg(0)
+    msg[0].data[7] ^= 0xff
+    self.assertFalse(self._rx(msg))
+
+    # radar, ECM gas and EPS: a checksum that doesn't match is fine
+    for make_msg in (self._pcm_status_msg, self._user_gas_msg, self._torque_driver_msg):
       self._reset_safety_hooks()
-      self.assertTrue(self._rx(make_msg(0)), make_msg.__name__)
       msg = make_msg(0)
       msg[0].data[3 if make_msg == self._torque_driver_msg else 7] ^= 0xff
-      self.assertFalse(self._rx(msg), make_msg.__name__)
-
-    # radar and ECM gas: a byte 7 that matches no checksum is fine
-    for make_msg in (self._pcm_status_msg, self._user_gas_msg):
-      self._reset_safety_hooks()
-      msg = make_msg(0)
-      msg[0].data[7] ^= 0xff
       self.assertTrue(self._rx(msg), make_msg.__name__)
+
+  def test_eps_stale_frame(self):
+    # MG ZS route 4b: the EPS sent counter 11 with counter 10's data and checksum, then counter 11 again
+    frames = ("849f66ba1c231400", "949766c91c231400", "a48f66d81c291400", "b48f66d81c291400",
+              "b48766e71c271400", "c47f66f61c261400", "d47f66f51c171400", "e47f66f41c001400")
+    self._reset_safety_hooks()
+    self.safety.set_controls_allowed(True)
+    for f in frames:
+      self.assertTrue(self._rx(libsafety_py.make_CANPacket(0x1ec, 0, bytes.fromhex(f))), f)
+    self.assertTrue(self.safety.get_controls_allowed())
 
 
 class TestMGHSICESafety(TestMGNonEVSafety):

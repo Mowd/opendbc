@@ -227,12 +227,17 @@ static safety_config mg_init(uint16_t param) {
     {.msg = {{0xaf,  0, 8, .frequency = 100U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // GW_HSC2_HCU_FrP00 (brake switch)
   };
 
-  // MG ZS (owner's drives): speed, EPS and brake pressure like the MG HS, but its radar and ECM gas frames
-  // have no matching counter or checksum
+  // MG ZS (owner's drives): speed and brake pressure like the MG HS, but its radar and ECM gas frames
+  // have no matching counter or checksum.
+  // EPS: counter only. The ZS EPS now and then sends one frame with the counter advanced but the rest (torque, PV
+  // checksum) left from the previous frame, then the same counter again with correct data, e.g. a48f66d8 (counter
+  // 10), b48f66d8 (11, stale), b48766e7 (11). One checksum failure drops controls_allowed, and with the stock ACC
+  // still engaged openpilot then shows TAKE CONTROL IMMEDIATELY (ZS route 4b, 66 km/h on a straight road; also
+  // route 3d). The repeated counter is one wrong counter, well under the limit. No MG HS drive has ever had it.
   static const RxCheck mg_zs_rx_checks[] = {
     {.msg = {{0x23c, 0, 8, .frequency = 50U,  .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // SCS_HSC2_FrP19 (speed)
     {.msg = {{0xc9,  0, 8, .frequency = 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // Tester_HSC2_ECM_FrP00 (gas pedal)
-    {.msg = {{0x1ec, 0, 8, .frequency = 50U,  .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // EPS_HSC2_FrP03 (driver torque)
+    {.msg = {{0x1ec, 0, 8, .frequency = 50U,  .ignore_checksum = true, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // EPS_HSC2_FrP03 (driver torque)
     {.msg = {{0x242, 0, 8, .frequency = 50U,  .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // RADAR_HSC2_FrP00 (cruise state)
     {.msg = {{0x214, 0, 6, .frequency = 50U,  .ignore_checksum = true, .max_counter = 3U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // SCS_HSC2_FrP09 (brake pressure)
   };
