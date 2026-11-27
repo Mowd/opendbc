@@ -153,9 +153,14 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     .type = TorqueDriverLimited,
   };
 
-  // MG HS: faster torque ramp (keep in sync with CarControllerParams)
+  // MG HS: faster torque ramp, less torque at low speed (keep in sync with CarControllerParams)
   const TorqueSteeringLimits MG_NON_EV_STEERING_LIMITS = {
     .max_torque = 300,
+    .dynamic_max_torque = true,
+    .max_torque_lookup = {
+      {1.39, 4.17, 4.17},  // 5, 15 km/h
+      {160, 300, 300},
+    },
     .max_rate_up = 7,
     .max_rate_down = 11,
     .max_rt_delta = 125,

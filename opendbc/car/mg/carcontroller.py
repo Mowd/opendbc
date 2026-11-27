@@ -1,3 +1,5 @@
+import numpy as np
+
 from opendbc.can.packer import CANPacker
 from opendbc.car import Bus
 from opendbc.car.lateral import apply_driver_steer_torque_limits
@@ -46,6 +48,7 @@ class CarController(CarControllerBase):
     self.params = CarControllerParams(CP)
 
     self.apply_torque_last = 0
+    self.steer_max = self.params.STEER_MAX
     self.last_button_counter = -1
     self.button_frames = 0
     self.last_brake_frame = -BRAKE_CANCEL_HOLD_FRAMES
@@ -103,9 +106,11 @@ class CarController(CarControllerBase):
       if self.CP.carFingerprint in NON_EV_CAR:
         steer = self.eps_request_ok(CS, CC.latActive) and steer
 
+      self.steer_max = round(float(np.interp(CS.out.vEgoRaw, *self.params.STEER_MAX_LOOKUP)))
       if steer:
-        new_torque = int(round(actuators.torque * self.params.STEER_MAX))
-        apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params)
+        new_torque = int(round(actuators.torque * self.steer_max))
+        apply_torque = apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params,
+                                                        self.steer_max)
       else:
         apply_torque = 0
 
@@ -163,7 +168,7 @@ class CarController(CarControllerBase):
               can_sends.append(create_cruise_buttons(self.packer, CS.cruise_buttons_msg, (counter + 1) % 4, speed_button))
 
     new_actuators = actuators.as_builder()
-    new_actuators.torque = self.apply_torque_last / self.params.STEER_MAX
+    new_actuators.torque = self.apply_torque_last / self.steer_max
     new_actuators.torqueOutputCan = self.apply_torque_last
 
     self.frame += 1

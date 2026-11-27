@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import IntFlag
 
 from opendbc.car import Bus, CarSpecs, DbcDict, PlatformConfig, Platforms
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.docs_definitions import CarHarness, CarDocs, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, StdQueries
 
@@ -57,12 +58,19 @@ class CarControllerParams:
   STEER_DRIVER_ALLOWANCE = 100  # allowed driver torque before start limiting
   STEER_DRIVER_MULTIPLIER = 2  # weight driver torque
   STEER_DRIVER_FACTOR = 100
+  STEER_MAX_LOOKUP = [0.], [STEER_MAX]  # by vEgoRaw (m/s)
 
   def __init__(self, CP):
     if CP.carFingerprint in NON_EV_CAR:
       # MG HS: ramp torque a bit faster, still within the ISO 11270 jerk limits (keep in sync with safety)
       self.STEER_DELTA_UP = 7     # Max torque reached in ~0.86s
       self.STEER_DELTA_DOWN = 11  # Min torque reached in ~0.55s
+      # MG HS: less torque at low speed (keep in sync with safety). Below ~10 km/h the desired curvature is noisy and
+      # the torque controller's low speed gain turns that into full torque in alternating directions: with 3 Nm
+      # the wheel swung up to 60 degrees each way. Steady low speed steering needs less (op engaged, driver hands
+      # off, p99 of the EPS output): 1.5 Nm at 0-5 km/h, 1.6 Nm at 5-10 km/h, 1.9 Nm at 10-15 km/h; turns at
+      # 15 km/h and above still need the full 3 Nm.
+      self.STEER_MAX_LOOKUP = [5 * CV.KPH_TO_MS, 15 * CV.KPH_TO_MS], [160, self.STEER_MAX]
 
 
 class MgFlags(IntFlag):
