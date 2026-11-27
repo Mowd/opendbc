@@ -65,7 +65,11 @@ bool steer_torque_cmd_checks(int desired_torque, int steer_req, const TorqueStee
     // Some safety models support variable torque limit based on vehicle speed
     int max_torque = limits.max_torque;
     if (limits.dynamic_max_torque) {
-      const float fudged_speed = (safety.vehicle_speed.min / VEHICLE_SPEED_FACTOR) - 1.;
+      // fudge the speed toward the higher limit: the lowest recent speed less 1 m/s when the limit falls with speed,
+      // the highest recent speed plus 1 m/s when it rises with speed
+      const bool rising = limits.max_torque_lookup.y[2] > limits.max_torque_lookup.y[0];
+      const float fudged_speed = rising ? ((safety.vehicle_speed.max / VEHICLE_SPEED_FACTOR) + 1.) :
+                                          ((safety.vehicle_speed.min / VEHICLE_SPEED_FACTOR) - 1.);
       max_torque = safety_interpolate(limits.max_torque_lookup, fudged_speed) + 1;
       max_torque = SAFETY_CLAMP(max_torque, -limits.max_torque, limits.max_torque);
     }

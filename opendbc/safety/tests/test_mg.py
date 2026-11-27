@@ -113,6 +113,8 @@ class TestMGNonEVSafety(TestMGSafety):
 
   MAX_RATE_UP = 7
   MAX_RATE_DOWN = 11
+  MAX_TORQUE_LOOKUP = [1.39, 4.17], [160, 300]
+  DYNAMIC_MAX_TORQUE = True
 
   # GW_HSC2_FrP04 frames captured on an MG HS PHEV: On switch held, counter 0
   BUTTONS_IDLE = bytes.fromhex("40c00000000000")

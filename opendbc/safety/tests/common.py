@@ -268,8 +268,10 @@ class TorqueSteeringSafetyTestBase(SafetyTestBase, abc.ABC):
       return np.concatenate([np.arange(0, min_speed, 5), np.arange(min_speed, max_speed, 0.5), np.arange(max_speed, 40, 5)])
 
   def _get_max_torque(self, speed):
-    # matches safety fudge
-    torque = int(np.interp(speed - 1, self.MAX_TORQUE_LOOKUP[0], self.MAX_TORQUE_LOOKUP[1]) + 1)
+    # matches safety fudge: toward the higher limit
+    rising = self.MAX_TORQUE_LOOKUP[1][-1] > self.MAX_TORQUE_LOOKUP[1][0]
+    fudged_speed = speed + 1 if rising else speed - 1
+    torque = int(np.interp(fudged_speed, self.MAX_TORQUE_LOOKUP[0], self.MAX_TORQUE_LOOKUP[1]) + 1)
     return min(torque, self.MAX_TORQUE)
 
   @abc.abstractmethod
@@ -321,15 +323,16 @@ class TorqueSteeringSafetyTestBase(SafetyTestBase, abc.ABC):
       raise unittest.SkipTest("No steering request bit")
 
     self.safety.set_controls_allowed(True)
-    self._set_prev_torque(self.MAX_TORQUE)
+    max_torque = self._get_max_torque(0)
+    self._set_prev_torque(max_torque)
 
     # Send torque successfully, then only drop the request bit and ensure it stays blocked
     for _ in range(10):
-      self.assertTrue(self._tx(self._torque_cmd_msg(self.MAX_TORQUE, 1)))
+      self.assertTrue(self._tx(self._torque_cmd_msg(max_torque, 1)))
 
-    self.assertFalse(self._tx(self._torque_cmd_msg(self.MAX_TORQUE, 0)))
+    self.assertFalse(self._tx(self._torque_cmd_msg(max_torque, 0)))
     for _ in range(10):
-      self.assertFalse(self._tx(self._torque_cmd_msg(self.MAX_TORQUE, 1)))
+      self.assertFalse(self._tx(self._torque_cmd_msg(max_torque, 1)))
 
 
 class SteerRequestCutSafetyTest(TorqueSteeringSafetyTestBase, abc.ABC):
