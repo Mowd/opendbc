@@ -68,9 +68,10 @@ class TestSpeedButtons(unittest.TestCase):
     self.assertEqual(self.run_drive(sb, acc, [(300, 40), (300, 55 + UP_MARGIN_KPH), (300, 90)]), [40, 55, 70])
 
   def test_step_hysteresis(self):
-    # just below a step keeps it (44 -> 45, not 40); going back up needs the target well above the next step
+    # down to the step under the target right away (44 -> 40, MG HS route b0: waiting at 45 slowed down too late);
+    # going back up needs the target well above the next step (52 -> 45, not 50)
     sb, acc = SpeedButtons(), FakeAcc(70)
-    self.assertEqual(self.run_drive(sb, acc, [(300, 44), (400, 52), (400, 43.5), (400, 53.5)]), [45, 45, 45, 50])
+    self.assertEqual(self.run_drive(sb, acc, [(300, 44), (400, 52), (400, 43.5), (400, 53.5)]), [40, 45, 40, 50])
 
   def test_curves_one_after_another(self):
     # MG HS route 23: a target wandering 44-53 km/h through curves at ~40 km/h moved the set speed ten times
