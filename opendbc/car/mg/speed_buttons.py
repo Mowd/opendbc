@@ -39,7 +39,10 @@ UP_AFTER_DOWN_FRAMES = 300  # 3 s
 DOWN_AFTER_UP_FRAMES = 100  # 1 s, lowering for a curve matters more
 # hysteresis around the 5 km/h steps. MG HS route 23, curves one after another at ~40 km/h: a target around 44-53
 # km/h moved the set speed 40 -> 45 -> 50 -> 45 -> 40 -> ... ten times in 17 s while the car went 36-42 km/h
-DOWN_MARGIN_KPH = 2  # a target up to this much below a step keeps that step (44 -> 45, not 40)
+# a target up to this much below a step keeps that step. 2 (44 -> 45, not 40) waited ~2.5 s in the MG HS route b0
+# S-curve (v 39, set 40, target 40-41) until the target fell under 38, too late for the stock ACC's gentle braking.
+# Going down right away, going back up keeps UP_MARGIN_KPH and UP_AFTER_DOWN_FRAMES
+DOWN_MARGIN_KPH = 0
 UP_MARGIN_KPH = 3  # while the target is still on, step up only once it is this much above the next step
 
 SPEED_DOWN = "CCSwStsSpdDecSwA_h2HSC2"
