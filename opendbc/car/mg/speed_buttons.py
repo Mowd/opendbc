@@ -13,6 +13,12 @@ Active), right after 16 accepted ones, so ignored taps only pause it for a momen
 With the gas pressed (Override) a tap moves it more than one step: MG ZS route 16, the driver pressed the gas during a
 tap up and the set speed went 35 -> 40 -> 45 -> 50 within 0.1 s. Such a tap is not checked; before, it turned the taps
 off for the rest of the drive, and two leads braking hard later on got no help (stock FCW, then stock AEB).
+RES resumes the set speed the ACC had when it was cancelled, which is the lowered one if the driver braked while it
+was lowered. MG HS route de: a lead braked hard at 100 km/h, the set speed was lowered 110 -> 45 with it, and the
+driver braked (stock AEB). Resumed at 71 km/h, the ACC slowed down towards 45 until the driver raised it by hand;
+3 of 9 resumes in that drive started from a lowered set speed (110 -> 45, 75 -> 30, 60 -> 30). So a set speed that
+was lowered when the ACC was cancelled is restored to the driver's after RES, as the stock ACC would have resumed
+it without the taps. SET at a new speed, or any other speed change, is the driver's new speed.
 """
 import math
 
@@ -58,6 +64,7 @@ class SpeedButtons:
     self.driver_set_kph = 0  # the set speed the driver chose, restored after a curve
     self.lowered = False  # the set speed is currently below the driver's because of a target
     self.driver_override = False  # the driver changed the speed while it was lowered: leave it until the target clears
+    self.resume_kph = None  # the lowered set speed the ACC was cancelled at: RES brings it back, restore after that
     self.last_driver_frame = -DRIVER_HOLDOFF_FRAMES
     self.want = None
 
@@ -96,18 +103,32 @@ class SpeedButtons:
       self.last_driver_frame = frame
 
     if not enabled or acc_state not in ACC_ENGAGED:
+      if self.lowered:
+        # cancelled (brake, cancel switch) while lowered: keep the driver's speed for after RES
+        self.resume_kph = set_kph
       self.lowered = False
       self.driver_override = False
-      self.driver_set_kph = set_kph
+      if self.resume_kph is None:
+        self.driver_set_kph = set_kph
       return
 
+    resumed = self.resume_kph is not None and set_kph == self.resume_kph
     if frame - self.last_driver_frame < DRIVER_HOLDOFF_FRAMES:
+      if resumed:
+        # RES brought back the lowered speed: still restore the driver's once the hold-off is over
+        return
       # the driver is setting the speed: that is the new speed to go back to, and don't fight it in this curve
       if self.lowered:
         self.driver_override = True
       self.lowered = False
+      self.resume_kph = None
       self.driver_set_kph = set_kph
       return
+
+    if self.resume_kph is not None:
+      # resumed at the lowered speed: back to the driver's (driver_set_kph still holds it); else SET at a new speed
+      self.lowered = resumed
+      self.resume_kph = None
 
     if not self.lowered:
       self.driver_set_kph = set_kph

@@ -210,6 +210,64 @@ class TestSpeedButtons(unittest.TestCase):
     self.assertFalse(sb.lowered)
     self.assertIsNone(sb.want)
 
+  def cancel_and_resume(self, sb, acc, resume_kph, target=0, start=1000):
+    """The driver brakes (Standby for a while), then re-engages: their switch press puts the ACC at resume_kph."""
+    for f in range(start, start + 500):
+      sb.update(f, False, STANDBY, acc.set_kph, 0, False, 70)
+    acc.set_kph = resume_kph
+    frame = start + 500
+    sb.update(frame, True, ACTIVE, acc.set_kph, target, True, 70)
+    for f in range(frame + 1, frame + DRIVER_HOLDOFF_FRAMES + 600):
+      sb.update(f, True, ACTIVE, acc.set_kph, target, False, 70)
+      if f % GATEWAY_EVERY == 0:
+        acc.frame(sb.button(acc.set_kph))
+
+  def test_resume_restores_driver_speed(self):
+    # MG HS route de: lowered 110 -> 45 for a lead braking hard, the driver braked, then RES at 71 km/h
+    sb, acc = SpeedButtons(), FakeAcc(110)
+    self.run_drive(sb, acc, [(600, 45)])
+    self.assertEqual(acc.set_kph, 45)
+    self.cancel_and_resume(sb, acc, 45)
+    self.assertEqual(acc.set_kph, 110)
+    self.assertFalse(sb.lowered)
+    self.assertFalse(sb.disabled)
+
+  def test_resume_keeps_active_target(self):
+    # resumed while the target is still on: only up to the target, the driver's speed once it clears
+    sb, acc = SpeedButtons(), FakeAcc(110)
+    self.run_drive(sb, acc, [(600, 45)])
+    self.cancel_and_resume(sb, acc, 45, target=62)
+    self.assertEqual(acc.set_kph, 55)
+    self.assertTrue(sb.lowered)
+    self.assertEqual(sb.driver_set_kph, 110)
+
+  def test_set_at_new_speed_is_drivers(self):
+    # SET at 71 km/h instead of RES: that is the driver's speed now
+    sb, acc = SpeedButtons(), FakeAcc(110)
+    self.run_drive(sb, acc, [(600, 45)])
+    self.cancel_and_resume(sb, acc, 71)
+    self.assertEqual(acc.set_kph, 71)
+    self.assertFalse(sb.lowered)
+    self.assertEqual(sb.driver_set_kph, 71)
+
+  def test_resume_not_lowered_unchanged(self):
+    sb, acc = SpeedButtons(), FakeAcc(90)
+    self.run_drive(sb, acc, [(300, 0)])
+    self.cancel_and_resume(sb, acc, 90)
+    self.assertEqual(acc.set_kph, 90)
+    self.assertFalse(sb.lowered)
+
+  def test_resume_after_driver_override_unchanged(self):
+    # the driver tapped + while it was lowered: their 45 is the speed to keep after RES
+    sb, acc = SpeedButtons(), FakeAcc(60)
+    self.run_drive(sb, acc, [(300, 40)])
+    acc.set_kph = 45
+    sb.update(300, True, ACTIVE, 45, 40, True, 50)
+    for f in range(301, 301 + DRIVER_HOLDOFF_FRAMES + 50):
+      sb.update(f, True, ACTIVE, acc.set_kph, 40, False, 50)
+    self.cancel_and_resume(sb, acc, 45, start=1000)
+    self.assertEqual(acc.set_kph, 45)
+
 
 if __name__ == "__main__":
   unittest.main()
