@@ -1,11 +1,12 @@
-#pragma once
+#ifndef SAFETY_MODES_MG_H
+#define SAFETY_MODES_MG_H
 
 #include "opendbc/safety/declarations.h"
 
 static uint32_t mg_get_checksum(const CANPacket_t *msg) {
   uint32_t checksum = msg->data[7];
   if (msg->addr == 0x1ecU) {
-    checksum = ((msg->data[2] & 0x7FU) << 8) | msg->data[3];
+    checksum = GET_BYTES_BE(msg, 2, 2) & 0x7FFFU;
   }
   return checksum;
 }
@@ -39,10 +40,10 @@ static uint32_t mg_compute_checksum(const CANPacket_t *msg) {
       checksum ^= msg->data[i];
     }
   } else if (msg->addr == 0x1ecU) {
-    uint32_t torque = ((msg->data[0] & 0x7U) << 8) | msg->data[1];
-    uint32_t valid = (msg->data[0] >> 3) & 1U;
-    uint32_t status = (msg->data[6] >> 4) & 0x7U;
-    uint32_t counter = msg->data[0] >> 4;
+    uint32_t torque = GET_BYTES_BE(msg, 0, 2) & 0x7FFU;
+    uint32_t valid = ((uint32_t)msg->data[0] >> 3) & 1U;
+    uint32_t status = ((uint32_t)msg->data[6] >> 4) & 0x7U;
+    uint32_t counter = (uint32_t)msg->data[0] >> 4;
     checksum = (0U - ((torque << 1) + (status << 12) + valid + counter)) & 0x7FFFU;
   } else {
     checksum = 0xFFU;
@@ -85,11 +86,11 @@ static bool mg_brake_pressure = false;
 static bool mg_phev = false;
 
 static void mg_rx_hook(const CANPacket_t *msg) {
-  // Vehicle speed
+  // Vehicle speed (VehSpdAvgHSC2, 0.015625 km/h per bit): the MG HS torque limit depends on it
   if (msg_matches(msg, 0x23cU, 0U)) {
-    float speed = (((msg->data[2] & 0x7FU) << 8) | msg->data[3]) * 0.015625;
-    safety.vehicle_moving = speed > 0.0;
-    UPDATE_VEHICLE_SPEED(speed * KPH_TO_MS);
+    uint32_t speed = GET_BYTES_BE(msg, 2, 2) & 0x7FFFU;
+    safety.vehicle_moving = speed != 0U;
+    UPDATE_VEHICLE_SPEED((float)speed * 0.015625f * KPH_TO_MS);
   }
 
   // Gas pressed
@@ -106,7 +107,7 @@ static void mg_rx_hook(const CANPacket_t *msg) {
 
   // Driver torque
   if (msg_matches(msg, 0x1ecU, 0U)) {
-    int torque_driver_new = (((msg->data[4] & 0x7U) << 8) | msg->data[5]) - 1024U;
+    int torque_driver_new = from_offset(GET_BYTES_BE(msg, 4, 2) & 0x7FFU, 1024);
     update_sample(&safety.torque_driver, torque_driver_new);
   }
 
@@ -129,14 +130,14 @@ static void mg_rx_hook(const CANPacket_t *msg) {
 
   // Cruise state
   if (msg_matches(msg, 0x242U, 0U)) {
-    int cruise_state = (msg->data[5] & 0x38U) >> 3;
-    bool cruise_engaged = (cruise_state == 2) ||  // Active
-                          (cruise_state == 3);    // Override
+    uint8_t cruise_state = (msg->data[5] & 0x38U) >> 3;
+    bool cruise_engaged = (cruise_state == 2U) ||  // Active
+                          (cruise_state == 3U);    // Override
     if (safety_setup.mg_non_ev) {
       // MG HS: ACC stays engaged while stopped behind a lead (keep in sync with carstate)
       cruise_engaged = cruise_engaged ||
-                       (cruise_state == 5) ||     // Standstill Active
-                       (cruise_state == 6);       // Standstill Wait
+                       (cruise_state == 5U) ||     // Standstill Active
+                       (cruise_state == 6U);       // Standstill Wait
     }
     pcm_cruise_check(cruise_engaged);
   }
@@ -158,8 +159,8 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     .max_torque = 300,
     .dynamic_max_torque = true,
     .max_torque_lookup = {
-      {1.39, 4.17, 4.17},  // 5, 15 km/h
-      {160, 300, 300},
+      {1.39f, 4.17f, 4.17f},  // 5, 15 km/h
+      {160.0f, 300.0f, 300.0f},
     },
     .max_rate_up = 7,
     .max_rate_down = 11,
@@ -169,15 +170,7 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     .type = TorqueDriverLimited,
   };
 
-  bool tx = true;
-
-  // Steering control
-  if (msg->addr == 0x1fdU) {
-    int desired_torque = (((msg->data[0] & 0x7U) << 8) | msg->data[1]) - 1024U;
-    bool steer_req = GET_BIT(msg, 35U);
-    const TorqueSteeringLimits *limits = safety_setup.mg_non_ev ? &MG_NON_EV_STEERING_LIMITS : &MG_STEERING_LIMITS;
-    tx = !steer_torque_cmd_checks(desired_torque, steer_req, *limits);
-  }
+  bool tx;
 
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
   // fork: or only SpdDec / SpdInc while engaged, to move the stock ACC set speed (curve speed)
@@ -189,6 +182,12 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     bool only_resume = (switches == 0x20U) && no_distance;
     bool only_speed = ((switches == 0x04U) || (switches == 0x08U)) && no_distance;
     tx = only_cancel || ((only_resume || only_speed) && safety.controls_allowed);
+  } else {
+    // steering control (0x1fd, bus 0): the only other message in the TX lists
+    int desired_torque = from_offset(GET_BYTES_BE(msg, 0, 2) & 0x7FFU, 1024);
+    bool steer_req = GET_BIT(msg, 35U);
+    const TorqueSteeringLimits *limits = safety_setup.mg_non_ev ? &MG_NON_EV_STEERING_LIMITS : &MG_STEERING_LIMITS;
+    tx = !steer_torque_cmd_checks(desired_torque, steer_req, *limits);
   }
 
   return tx;
@@ -281,3 +280,5 @@ const safety_hooks mg_hooks = {
   .compute_checksum = mg_compute_checksum,
   .get_counter = mg_get_counter,
 };
+
+#endif  // SAFETY_MODES_MG_H
