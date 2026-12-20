@@ -109,7 +109,9 @@ class TestMGNonEVSafety(TestMGSafety):
   # ICE/PHEV (MG HS PHEV): gas from ECM, brake from driver brake pressure or the HCU brake switch
   SAFETY_PARAM = MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV
 
-  TX_MSGS = [[0x1fd, 0], [0x1e1, 0]]
+  TX_MSGS = [[0x1fd, 0], [0x1e1, 0], [0x167, 0]]
+  FWD_BLACKLISTED_ADDRS = {2: [0x1fd, 0x167]}
+  RELAY_MALFUNCTION_ADDRS = {0: (0x1fd,)}
 
   MAX_RATE_UP = 7
   MAX_RATE_DOWN = 11
@@ -138,6 +140,17 @@ class TestMGNonEVSafety(TestMGSafety):
       self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self._acc_state_msg(1))
     self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_hud_handoff_state_must_be_one(self):
+    # FVCM_HSC2_FrP02: HandOffStrgWhlDetnStaHSC2 (bits 43-44) must be 1.
+    # The adjacent valid bit and every other byte are unrestricted.
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      for byte5 in range(256):
+        dat = bytearray(8)
+        dat[5] = byte5
+        expected = ((byte5 >> 3) & 0x3) == 1
+        self.assertEqual(expected, self._tx(libsafety_py.make_CANPacket(0x167, 0, bytes(dat))), (controls_allowed, byte5))
 
   def test_resume_button(self):
     for controls_allowed in (True, False):

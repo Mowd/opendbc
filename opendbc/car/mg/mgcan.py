@@ -47,6 +47,14 @@ def create_cruise_buttons(packer, buttons_msg, counter, button):
   return packer.make_can_msg("GW_HSC2_FrP04", 0, values)
 
 
+def create_lkas_hud(stock_dat: bytes):
+  # FVCM_HSC2_FrP02: force HandOffStrgWhlDetnStaHSC2 to 1.
+  # Preserve every other bit, including signals not named in the DBC.
+  dat = bytearray(stock_dat)
+  dat[5] = (dat[5] & 0xE7) | 0x08
+  return 0x167, bytes(dat), 0
+
+
 def mg_checksum(address: int, sig, d: bytearray) -> int:
   if address == 0x1EC:
     torque = ((d[0] & 0x7) << 8) | d[1]

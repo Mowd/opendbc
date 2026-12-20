@@ -5,7 +5,7 @@ from opendbc.car import Bus
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.mg.mgcan import create_cruise_buttons, create_lka_steering
+from opendbc.car.mg.mgcan import create_cruise_buttons, create_lka_steering, create_lkas_hud
 from opendbc.car.mg.speed_buttons import SpeedButtons
 from opendbc.car.mg.values import CarControllerParams, NON_EV_CAR
 
@@ -123,6 +123,8 @@ class CarController(CarControllerBase):
         lka_status = 2 if CC.latActive else CS.lka_sys_status
       can_sends.append(create_lka_steering(self.packer, (self.frame // self.params.STEER_STEP) % 16, apply_torque,
                                            steer, lka_status))
+      if self.CP.carFingerprint in NON_EV_CAR and CS.fvcm_hud_raw:
+        can_sends.append(create_lkas_hud(CS.fvcm_hud_raw))
 
     # MG HS cruise switches: tap a switch right after gateway cruise switch frames, with the next counter value
     # - stop and go: in Standstill Wait the ACC only moves off after RES, sent when openpilot's planner
