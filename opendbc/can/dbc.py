@@ -214,9 +214,15 @@ def ford_setup_signal(sig: Signal, dbc_name: str, line_num: int) -> None:
     sig.type = SignalType.COUNTER
 
 
+# MG HS: the HCU frame (0xAF) reaches bus 0 through the gateway, which repeats one counter value and then skips the
+# next one (up to a third of the frames while starting up or crawling, bursts at 70-90 km/h), so its counter isn't
+# checked, as in safety (ignore_counter). Checking it made carState invalid ~2% of the time (HS route 114, TAKE CONTROL)
+MG_HS_UNCHECKED_COUNTERS = {"EPTAccelActuPosAlvRCHSC2"}
+
+
 def mg_hs_setup_signal(sig: Signal, dbc_name: str, line_num: int) -> None:
   # MG HS: rolling counters are named ...AlvRC... / ...AlvRlngCtr...
-  if re.search(r"AlvRC|AlvRlngCtr", sig.name):
+  if re.search(r"AlvRC|AlvRlngCtr", sig.name) and sig.name not in MG_HS_UNCHECKED_COUNTERS:
     sig.type = SignalType.COUNTER
 
 
