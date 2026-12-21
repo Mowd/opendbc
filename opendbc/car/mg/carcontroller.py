@@ -59,6 +59,7 @@ class CarController(CarControllerBase):
     self.eps_resp_last = 0.0
     self.eps_frozen_frames = 0
     self.eps_stuck_frames = 0
+    self.last_fvcm_hud_sent_nanos = 0
 
   def eps_request_ok(self, CS, lat_active: bool) -> bool:
     """Every steering frame: False while the request is dropped for the EPS to release (see EPS_LOCKOUT)."""
@@ -123,8 +124,11 @@ class CarController(CarControllerBase):
         lka_status = 2 if CC.latActive else CS.lka_sys_status
       can_sends.append(create_lka_steering(self.packer, (self.frame // self.params.STEER_STEP) % 16, apply_torque,
                                            steer, lka_status))
-      if self.CP.carFingerprint in NON_EV_CAR and CS.fvcm_hud_raw:
-        can_sends.append(create_lkas_hud(CS.fvcm_hud_raw))
+
+    if self.CP.carFingerprint in NON_EV_CAR and CS.fvcm_hud_raw and CS.fvcm_hud_updated_nanos > self.last_fvcm_hud_sent_nanos:
+      # forward the camera's HUD only when it sends a new 0x167; never resend an old packet
+      can_sends.append(create_lkas_hud(CS.fvcm_hud_raw))
+      self.last_fvcm_hud_sent_nanos = CS.fvcm_hud_updated_nanos
 
     # MG HS cruise switches: tap a switch right after gateway cruise switch frames, with the next counter value
     # - stop and go: in Standstill Wait the ACC only moves off after RES, sent when openpilot's planner

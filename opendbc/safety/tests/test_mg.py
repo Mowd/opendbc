@@ -152,6 +152,40 @@ class TestMGNonEVSafety(TestMGSafety):
         expected = ((byte5 >> 3) & 0x3) == 1
         self.assertEqual(expected, self._tx(libsafety_py.make_CANPacket(0x167, 0, bytes(dat))), (controls_allowed, byte5))
 
+  def test_fwd_hook(self):
+    # 0x167 forwarding is dynamic (fail-open): blocked while the controller is alive, forwarded otherwise.
+    # Keep the controller alive so the generic check sees it as blocked.
+    self.safety.set_timer(0)
+    self._tx(self._torque_cmd_msg(0))
+    super().test_fwd_hook()
+    # Fail-open: when the controller is stale, 0x167 is forwarded.
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+    # Other addrs still follow the blacklist.
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+  def test_hud_fwd_fail_open(self):
+    # FVCM_HSC2_FrP02 on bus 2 is blocked while the controller is alive (recent TX),
+    # and forwarded when the controller stops (no TX for > MAX_RT_INTERVAL).
+    # mg_init sets mg_last_tx_ts = safety_ts, so forwarding is blocked right after init.
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+    # keep the controller alive with a steering TX, then forwarding stays blocked
+    self.safety.set_timer(0)
+    self.assertTrue(self._tx(self._torque_cmd_msg(0)))
+    self.safety.set_timer(common.RT_INTERVAL)
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+
+    # just past the window, forwarding is allowed
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # non-EV check only: EV mode never blocks HUD forwarding
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, 0)
+    self.safety.init_tests()
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
   def test_resume_button(self):
     for controls_allowed in (True, False):
       self.safety.set_controls_allowed(controls_allowed)
