@@ -116,15 +116,74 @@ class TestMGNonEVSafety(TestMGSafety):
     self.assertFalse(self.safety.get_controls_allowed())
 
   def test_hud_handoff_state_must_be_one(self):
-    # FVCM_HSC2_FrP02: HandOffStrgWhlDetnStaHSC2 (bits 43-44) must be 1.
-    # The adjacent valid bit and every other byte are unrestricted.
+    # FVCM_HSC2_FrP02: only when controls are allowed, HandOffStrgWhlDetnStaHSC2 must be 1;
+    # otherwise controller TX is blocked and the stock frame passes through via fwd.
     for controls_allowed in (True, False):
       self.safety.set_controls_allowed(controls_allowed)
       for byte5 in range(256):
         dat = bytearray(8)
         dat[5] = byte5
-        expected = ((byte5 >> 3) & 0x3) == 1
+        if controls_allowed:
+          expected = ((byte5 >> 3) & 0x3) == 1
+        else:
+          expected = False
         self.assertEqual(expected, self._tx(libsafety_py.make_CANPacket(0x167, 0, bytes(dat))), (controls_allowed, byte5))
+
+  def _hud_dat(self, handoff=1):
+    dat = bytearray(8)
+    dat[5] = (handoff & 0x3) << 3
+    return bytes(dat)
+
+  def _hud_tx(self, handoff=1):
+    return libsafety_py.make_CANPacket(0x167, 0, self._hud_dat(handoff))
+
+  def test_fwd_hook(self):
+    # 0x167 forwarding is dynamic (fail-open): blocked while HUD TX is alive and controls allowed, forwarded otherwise.
+    # Keep HUD alive so the generic check sees it as blocked.
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    self.assertTrue(self._tx(self._hud_tx()))
+    super().test_fwd_hook()
+    # Fail-open: when HUD is stale, 0x167 is forwarded even if steering is still alive.
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+    # Other addrs still follow the blacklist.
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+  def test_hud_fwd_fail_open(self):
+    # FVCM_HSC2_FrP02 on bus 2 is blocked while HUD TX is alive and controls are allowed,
+    # and forwarded when HUD stops or controls are not allowed.
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    self.assertTrue(self._tx(self._hud_tx()))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+    # HUD TX keeps forwarding blocked
+    self.safety.set_timer(common.RT_INTERVAL)
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+
+    # just past the window, forwarding is allowed
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # Steering TX alone does not keep HUD forwarding blocked
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+    self.safety.init_tests()
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(1000000)
+    self.assertTrue(self._tx(self._torque_cmd_msg(0)))
+    self.safety.set_timer(1000000 + common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # When controls are not allowed, forwarding is always allowed
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # non-EV check only: EV mode never blocks HUD forwarding
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, 0)
+    self.safety.init_tests()
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
 
   def test_resume_button(self):
     for controls_allowed in (True, False):
@@ -250,62 +309,6 @@ class TestMGNonEVSafety(TestMGSafety):
       msg = make_msg(0)
       msg[0].data[3 if make_msg == self._torque_driver_msg else 7] ^= 0xff
       self.assertFalse(self._rx(msg), make_msg.__name__)
-
-
-class TestMGZSSafety(TestMGNonEVSafety):
-  # MG ZS: speed, EPS and brake pressure are checked like the MG HS; radar and ECM gas frames have no matching
-  # counter or checksum
-  SAFETY_PARAM = MgSafetyFlags.NON_EV | MgSafetyFlags.ZS
-
-  def test_brake_switch(self):
-    # the MG ZS (ICE) has no HCU frame (0xAF): brake pressure only
-    self._rx(self._brake_switch_msg(True))
-    self.assertFalse(self.safety.get_brake_pressed_prev())
-    self.assertTrue(self._rx(self._user_brake_msg(True)))
-    self.assertTrue(self.safety.get_brake_pressed_prev())
-
-  def test_brake_switch_disengages(self):
-    self.skipTest("the MG ZS has no brake switch frame")
-
-  def test_rx_counters(self):
-    for make_msg in (self._speed_msg, self._torque_driver_msg, self._user_brake_msg):
-      self._reset_safety_hooks()
-      for _ in range(8):
-        self.assertTrue(self._rx(make_msg(0)))
-      msg = make_msg(0)
-      for _ in range(common.MAX_WRONG_COUNTERS + 1):
-        valid = self._rx(msg)
-      self.assertFalse(valid, make_msg.__name__)
-
-    # radar: the same counter over and over is fine
-    self._reset_safety_hooks()
-    msg = self._pcm_status_msg(0)
-    for _ in range(common.MAX_WRONG_COUNTERS + 2):
-      self.assertTrue(self._rx(msg))
-
-  def test_rx_checksums(self):
-    self._reset_safety_hooks()
-    self.assertTrue(self._rx(self._speed_msg(0)))
-    msg = self._speed_msg(0)
-    msg[0].data[7] ^= 0xff
-    self.assertFalse(self._rx(msg))
-
-    # radar, ECM gas and EPS: a checksum that doesn't match is fine
-    for make_msg in (self._pcm_status_msg, self._user_gas_msg, self._torque_driver_msg):
-      self._reset_safety_hooks()
-      msg = make_msg(0)
-      msg[0].data[3 if make_msg == self._torque_driver_msg else 7] ^= 0xff
-      self.assertTrue(self._rx(msg), make_msg.__name__)
-
-  def test_eps_stale_frame(self):
-    # MG ZS route 4b: the EPS sent counter 11 with counter 10's data and checksum, then counter 11 again
-    frames = ("849f66ba1c231400", "949766c91c231400", "a48f66d81c291400", "b48f66d81c291400",
-              "b48766e71c271400", "c47f66f61c261400", "d47f66f51c171400", "e47f66f41c001400")
-    self._reset_safety_hooks()
-    self.safety.set_controls_allowed(True)
-    for f in frames:
-      self.assertTrue(self._rx(libsafety_py.make_CANPacket(0x1ec, 0, bytes.fromhex(f))), f)
-    self.assertTrue(self.safety.get_controls_allowed())
 
 
 class TestMGHSICESafety(TestMGNonEVSafety):

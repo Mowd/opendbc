@@ -342,11 +342,10 @@ typedef struct {
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
 
-  // MG HS: the stock ACC cancels as soon as the brake switch closes, before the brake pressure reaches 100 kPa
   bool mg_brake_switch;
   bool mg_brake_pressure;
-  // MG HS PHEV: the brake switch is on the HCU frame (0xaf), which the MG HS 1.5 ICE doesn't send
   bool mg_phev;
+  uint32_t mg_hud_tx_ts;
 } SafetyState;
 
 typedef struct {

@@ -79,6 +79,7 @@ static uint8_t mg_get_counter(const CANPacket_t *msg) {
   return counter;
 }
 
+
 static void mg_rx_hook(const CANPacket_t *msg) {
   // Vehicle speed (VehSpdAvgHSC2, 0.015625 km/h per bit): the MG HS torque limit depends on it
   if (msg_matches(msg, 0x23cU, 0U)) {
@@ -138,8 +139,19 @@ static void mg_rx_hook(const CANPacket_t *msg) {
 }
 
 static bool mg_fwd_hook(int bus_num, int addr) {
-  // MG HS/ZS: replace the stock camera's HUD frame instead of forwarding it to the car.
-  return safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
+  // MG HS/ZS: replace the stock camera's HUD frame while the controller is alive.
+  // If the HUD stops (even when steering is still alive), forward the camera's fresh HUD so the car keeps receiving it.
+  // When controls are not allowed, always forward the stock frame so warnings are not lost during transitions or at init.
+  bool block = safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
+  if (block) {
+    if (!safety.controls_allowed) {
+      block = false;
+    } else {
+      uint32_t elapsed_hud = safety_get_ts_elapsed(safety_ts, safety.mg_hud_tx_ts);
+      block = elapsed_hud <= MAX_RT_INTERVAL;
+    }
+  }
+  return block;
 }
 
 static bool mg_tx_hook(const CANPacket_t *msg) {
@@ -171,15 +183,25 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
 
   bool tx;
 
-  // HUD (MG HS/ZS): HandOffStrgWhlDetnStaHSC2 must be 1; all other bits are unrestricted
+  // HUD (MG HS/ZS): only when controls are allowed, replace the stock frame with HSC2=1.
+  // Otherwise block controller TX so the stock frame (with warnings) passes through via fwd.
   if (msg->addr == 0x167U) {
-    uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
-    tx = handoff == 1U;
+    if (!safety_setup.mg_non_ev) {
+      tx = false;
+    } else if (!safety.controls_allowed) {
+      tx = false;
+    } else {
+      uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
+      tx = handoff == 1U;
+      if (tx) {
+        safety.mg_hud_tx_ts = safety_ts;
+      }
+    }
   }
 
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
   // fork: or only SpdDec / SpdInc while engaged, to move the stock ACC set speed (curve speed)
-  if (msg->addr == 0x1e1U) {
+  else if (msg->addr == 0x1e1U) {
     // byte 0: SpdDec bit 2, SpdInc bit 3, Set bit 4, Rsm bit 5, Cancel bit 7; byte 2: DistDec bit 2, DistInc bit 3
     bool no_distance = (msg->data[2] & 0x0CU) == 0U;
     uint8_t switches = msg->data[0] & 0xBCU;
@@ -208,6 +230,7 @@ static safety_config mg_init(uint16_t param) {
   safety.mg_phev = GET_FLAG(param, MG_PARAM_PHEV);
   safety.mg_brake_switch = false;
   safety.mg_brake_pressure = false;
+  safety.mg_hud_tx_ts = 0;
 
   static const CanMsg MG_TX_MSGS[] = {{0x1fd, 0, 8, .check_relay = true}};
   static const CanMsg MG_NON_EV_TX_MSGS[] = {

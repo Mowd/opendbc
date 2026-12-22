@@ -47,6 +47,8 @@ class CarState(CarStateBase):
     self.eps_ctrl_sts = 0
     self.acc_state = 0
     self.fvcm_hud_raw = None
+    self.fvcm_hud_updated_nanos = 0
+    self.fvcm_hud_raws: list[tuple[bytes, int]] = []
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -88,14 +90,16 @@ class CarState(CarStateBase):
 
     ret.steerFaultTemporary = cp_cam.vl["FVCM_HSC2_FrP02"]["LDWSysFltStsHSC2"] != 0
     if non_ev:
-      self.fvcm_hud_raw = cp_cam.message_states[0x167].raw
+      hud_state = cp_cam.message_states[0x167]
+      self.fvcm_hud_raw = hud_state.raw
+      self.fvcm_hud_updated_nanos = hud_state.raw_updated_nanos
+      self.fvcm_hud_raws = list(hud_state.raws)
       # EPS LKA control status: 0 idle, 1 following the torque request, 4 locked out after the driver steers against
       # the request (MG HS ~3.4 Nm, MG ZS from ~0.7-2.5 Nm): no torque until the request is dropped and sent again,
-      # which carcontroller does (EPS_LOCKOUT), so it isn't a fault
-      self.eps_ctrl_sts = int(cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"])
-    if self.CP.carFingerprint == CAR.MG_HS:
-      # 3 latched fault: seen after requesting over 3 Nm, the EPS ignored all requests until the end of the drive
+      # which carcontroller does (EPS_LOCKOUT), so it isn't a fault; 3 latched fault: seen after requesting over
+      # 3 Nm, the EPS ignored all requests until the end of the drive
       ret.steerFaultPermanent = cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"] == 3
+      self.eps_ctrl_sts = int(cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"])
 
     # Cruise state
     acc_state = cp.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"]
@@ -110,16 +114,12 @@ class CarState(CarStateBase):
       ret.cruiseState.standstill = acc_state == 6  # Standstill Wait: needs RES or gas to go
       # the radar's own "lead has left, press RES to go" prompt
       self.acc_go_notifier = cp.vl["RADAR_HSC2_FrP02"]["ACCGoNotfr_RadarHSC2"] == 1
-      # MG ZS: the cruise switch frame is optional (see get_can_parsers); only use it once it has been received,
-      # so the controller never sends RES/cancel built from an empty frame
-      cruise_buttons_msg = cp.vl["GW_HSC2_FrP04"]  # registers the message before ts_nanos is read
-      buttons_seen = cp.ts_nanos["GW_HSC2_FrP04"]["CCSwStsAlvRC_h2HSC2"] > 0
-      self.cruise_buttons_msg = copy.copy(cruise_buttons_msg) if buttons_seen else None
+      self.cruise_buttons_msg = copy.copy(cp.vl["GW_HSC2_FrP04"])
 
       # CCSwStsOnSwA_h2HSC2 is not a button but the ACC main state: it went to 0 together with ACC state 0 (Off)
       # when ACC was switched off with Cancel, and back to 1 with RES, so available above already follows it
       prev_cruise_buttons = self.cruise_buttons
-      self.cruise_buttons = {sig: int(cruise_buttons_msg[sig]) for sig in CRUISE_BUTTONS}
+      self.cruise_buttons = {sig: int(self.cruise_buttons_msg[sig]) for sig in CRUISE_BUTTONS}
       ret.buttonEvents = [ev for sig, btn in CRUISE_BUTTONS.items()
                           for ev in create_button_events(self.cruise_buttons[sig], prev_cruise_buttons[sig], {1: btn})]
       ret.accFaulted = cp_cam.vl["FVCM_HSC2_FrP02"]["TJAICASysFltStsHSC2"] != 0
@@ -138,25 +138,15 @@ class CarState(CarStateBase):
       ret.gearShifter = GEAR_MAP.get(int(cp.vl["GW_HSC2_ECM_FrP04"]["TrEstdGearHSC2"]), GearShifter.unknown)
 
     # Doors: on the MG HS each door was opened and closed while parked, and each of these signals followed it
-    doors = [cp.vl["GW_HSC2_BCM_FrP04"]["DrvrDoorOpenStsHSC2"],
-             cp.vl["GW_HSC2_BCM_FrP04"]["FrtPsngDoorOpenStsHSC2"],
-             cp.vl["GW_HSC2_BCM_FrP04"]["RLDoorOpenStsHSC2"],
-             cp.vl["GW_HSC2_BCM_FrP04"]["RRDoorOpenStsHSC2"]]
-    if self.CP.carFingerprint == CAR.MG_ZS:
-      # MG ZS (doors opened one by one while parked): the driver door is at 47|2, BntOpenStsHSC2 in this DBC
-      # (DrvrDoorOpenSts_H1_Safety in the original hs branch), and DrvrDoorOpenStsHSC2 stays 0;
-      # both rear doors show on RLDoorOpenStsHSC2
-      doors.append(cp.vl["GW_HSC2_BCM_FrP04"]["BntOpenStsHSC2"])
-    ret.doorOpen = any(doors)
+    ret.doorOpen = any([cp.vl["GW_HSC2_BCM_FrP04"]["DrvrDoorOpenStsHSC2"],
+                        cp.vl["GW_HSC2_BCM_FrP04"]["FrtPsngDoorOpenStsHSC2"],
+                        cp.vl["GW_HSC2_BCM_FrP04"]["RLDoorOpenStsHSC2"],
+                        cp.vl["GW_HSC2_BCM_FrP04"]["RRDoorOpenStsHSC2"]])
 
     # Blinkers
     left_stalk = cp.vl["GW_HSC2_BCM_FrP04"]["DircnIndLampSwStsHSC2"] == 1
     right_stalk = cp.vl["GW_HSC2_BCM_FrP04"]["DircnIndLampSwStsHSC2"] == 2
-    if self.CP.carFingerprint == CAR.MG_ZS:
-      # MG ZS: blinker lamp status, as in the mg-zs branch
-      ret.leftBlinker = cp.vl["GW_HSC2_BCM_FrP04"]["BlinkerLeft"] == 1
-      ret.rightBlinker = cp.vl["GW_HSC2_BCM_FrP04"]["BlinkerRight"] == 1
-    elif non_ev:
+    if non_ev:
       # a short "comfort" tap only shows on the stalk switch for a moment: hold it 1 s (100 frames)
       ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_stalk(100, left_stalk, right_stalk)
     else:
@@ -175,11 +165,8 @@ class CarState(CarStateBase):
       # In the car settings menu, FCW sensitivity 1/2/3 shows in FCWSnstvtLvl and turning AEB off sets
       # AEBPedtrnDspCmd to 1; neither changes the warning or braking signals below
       ret.stockFcw = cp.vl["RADAR_HSC2_FrP02"]["FCWrnngSts_RadarHSC2"] != 0  # warning level 1-3
-      ret.stockAeb = cp.vl["RADAR_HSC2_FrP02"]["AEBMsgReqHSC2"] == 2  # radar: AEB active
-      if self.CP.carFingerprint == CAR.MG_HS:
-        # MG ZS: SCS_HSC2_FrP24 (0x251) is not on its bus (the mg-zs branch never read it), and reading a
-        # message makes it required, so CAN would never be valid ("Unknown Vehicle Variant")
-        ret.stockAeb = ret.stockAeb or cp.vl["SCS_HSC2_FrP24"]["ChAEBDclReqRespHSC2"] == 1  # ABS: AEB decel request honored
+      ret.stockAeb = bool(cp.vl["RADAR_HSC2_FrP02"]["AEBMsgReqHSC2"] == 2 or  # radar: AEB active
+                          cp.vl["SCS_HSC2_FrP24"]["ChAEBDclReqRespHSC2"] == 1)  # ABS: AEB decel request honored
 
       # fork: the stock radar's lead and the ACC's acceleration request, for openpilot's warning when the radar misses
       # a lead the camera sees. The lead flag followed openpilot's lead on both cars (HS route 23: 146 of 152 samples,
