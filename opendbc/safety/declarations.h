@@ -341,11 +341,6 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
-
-  bool mg_brake_switch;
-  bool mg_brake_pressure;
-  bool mg_phev;
-  uint32_t mg_hud_tx_ts;
 } SafetyState;
 
 typedef struct {
