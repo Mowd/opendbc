@@ -78,6 +78,11 @@ static uint8_t mg_get_counter(const CANPacket_t *msg) {
   return counter;
 }
 
+// MG HS: the stock ACC cancels as soon as the brake switch closes, before the brake pressure reaches 100 kPa
+static bool mg_brake_switch = false;
+static bool mg_brake_pressure = false;
+// MG HS PHEV: the brake switch is on the HCU frame (0xaf), which the MG HS 1.5 ICE doesn't send
+static bool mg_phev = false;
 
 static void mg_rx_hook(const CANPacket_t *msg) {
   // Vehicle speed
@@ -109,13 +114,13 @@ static void mg_rx_hook(const CANPacket_t *msg) {
   if (safety_setup.mg_non_ev) {
     if (msg_matches(msg, 0x214U, 0U)) {
       // SCS_HSC2_FrP09 BrkPdlDrvrAppdPrsHSC2, 75 kPa per bit; pressed above 100 kPa
-      safety.mg_brake_pressure = msg->data[1] > 1U;
+      mg_brake_pressure = msg->data[1] > 1U;
     }
-    if (safety.mg_phev && msg_matches(msg, 0xafU, 0U)) {
+    if (mg_phev && msg_matches(msg, 0xafU, 0U)) {
       // GW_HSC2_HCU_FrP00 EPTBrkPdlDscrtInptStsHSC2: brake switch, closes with a light touch (MG HS PHEV only)
-      safety.mg_brake_switch = GET_BIT(msg, 31U);
+      mg_brake_switch = GET_BIT(msg, 31U);
     }
-    safety.brake_pressed = safety.mg_brake_switch || safety.mg_brake_pressure;
+    safety.brake_pressed = mg_brake_switch || mg_brake_pressure;
   } else {
     if (msg_matches(msg, 0x1b6U, 0U)) {
       safety.brake_pressed = GET_BIT(msg, 10U);
@@ -135,22 +140,6 @@ static void mg_rx_hook(const CANPacket_t *msg) {
     }
     pcm_cruise_check(cruise_engaged);
   }
-}
-
-static bool mg_fwd_hook(int bus_num, int addr) {
-  // MG HS/ZS: replace the stock camera's HUD frame while the controller is alive.
-  // If the HUD stops (even when steering is still alive), forward the camera's fresh HUD so the car keeps receiving it.
-  // When controls are not allowed, always forward the stock frame so warnings are not lost during transitions or at init.
-  bool block = safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
-  if (block) {
-    if (!safety.controls_allowed) {
-      block = false;
-    } else {
-      uint32_t elapsed_hud = safety_get_ts_elapsed(safety_ts, safety.mg_hud_tx_ts);
-      block = elapsed_hud <= MAX_RT_INTERVAL;
-    }
-  }
-  return block;
 }
 
 static bool mg_tx_hook(const CANPacket_t *msg) {
@@ -190,20 +179,6 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     tx = !steer_torque_cmd_checks(desired_torque, steer_req, *limits);
   }
 
-  // HUD (MG HS/ZS): only when controls are allowed, replace the stock frame with HSC2=1.
-  // Otherwise block controller TX so the stock frame (with warnings) passes through via fwd.
-  if (msg->addr == 0x167U) {
-    if (!safety.controls_allowed) {
-      tx = false;
-    } else {
-      uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
-      tx = handoff == 1U;
-      if (tx) {
-        safety.mg_hud_tx_ts = safety_ts;
-      }
-    }
-  }
-
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
   // fork: or only SpdDec / SpdInc while engaged, to move the stock ACC set speed (curve speed)
   if (msg->addr == 0x1e1U) {
@@ -226,16 +201,14 @@ static safety_config mg_init(uint16_t param) {
   // ICE/PHEV (e.g. MG HS PHEV): gas and brake come from different messages than the EVs
   safety_setup.mg_non_ev = GET_FLAG(param, MG_PARAM_NON_EV);
   const bool mg_zs = GET_FLAG(param, MG_PARAM_ZS);
-  safety.mg_phev = GET_FLAG(param, MG_PARAM_PHEV);
-  safety.mg_brake_switch = false;
-  safety.mg_brake_pressure = false;
-  safety.mg_hud_tx_ts = 0;
+  mg_phev = GET_FLAG(param, MG_PARAM_PHEV);
+  mg_brake_switch = false;
+  mg_brake_pressure = false;
 
   static const CanMsg MG_TX_MSGS[] = {{0x1fd, 0, 8, .check_relay = true}};
   static const CanMsg MG_NON_EV_TX_MSGS[] = {
     {0x1fd, 0, 8, .check_relay = true},   // FVCM_HSC2_FrP03 (steering)
     {0x1e1, 0, 7, .check_relay = false},  // GW_HSC2_FrP04 (cruise switches, also sent by the gateway)
-    {0x167, 0, 8, .check_relay = false},  // FVCM_HSC2_FrP02 (HUD, with hands-off warning forced off)
   };
 
   static const RxCheck mg_rx_checks[] = {
@@ -287,7 +260,7 @@ static safety_config mg_init(uint16_t param) {
   if (safety_setup.mg_non_ev && mg_zs) {
     SET_RX_CHECKS(mg_zs_rx_checks, ret);
     SET_TX_MSGS(MG_NON_EV_TX_MSGS, ret);
-  } else if (safety_setup.mg_non_ev && safety.mg_phev) {
+  } else if (safety_setup.mg_non_ev && mg_phev) {
     SET_RX_CHECKS(mg_non_ev_rx_checks, ret);
     SET_TX_MSGS(MG_NON_EV_TX_MSGS, ret);
   } else if (safety_setup.mg_non_ev) {
@@ -304,7 +277,6 @@ const safety_hooks mg_hooks = {
   .init = mg_init,
   .rx = mg_rx_hook,
   .tx = mg_tx_hook,
-  .fwd = mg_fwd_hook,
   .get_checksum = mg_get_checksum,
   .compute_checksum = mg_compute_checksum,
   .get_counter = mg_get_counter,

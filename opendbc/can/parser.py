@@ -29,9 +29,6 @@ class MessageState:
   counter_fail: int = 0
   first_seen_nanos: int = 0
   last_warning_log_nanos: int = 0
-  raw: bytes = b""
-  raw_updated_nanos: int = 0
-  raws: list[tuple[bytes, int]] = field(default_factory=list)  # all raws in current update batch
 
   def rate_limited_log(self, last_update_nanos: int, msg: str) -> None:
     if (last_update_nanos - self.last_warning_log_nanos) >= 1_000_000_000:
@@ -66,10 +63,6 @@ class MessageState:
     # must have good counter and checksum to update data
     if checksum_failed or counter_failed:
       return False
-
-    self.raw = bytes(dat)
-    self.raw_updated_nanos = nanos
-    self.raws.append((bytes(dat), nanos))
 
     if not self.vals:
       self.vals = [0.0] * len(self.signals)
@@ -220,7 +213,6 @@ class CANParser:
     for addr in self.addresses:
       for k in self.vl_all[addr]:
         self.vl_all[addr][k].clear()
-      self.message_states[addr].raws.clear()
 
     updated_addrs: set[int] = set()
     for entry in strings:
