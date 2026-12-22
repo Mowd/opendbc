@@ -109,7 +109,9 @@ class TestMGNonEVSafety(TestMGSafety):
   # ICE/PHEV (MG HS PHEV): gas from ECM, brake from driver brake pressure or the HCU brake switch
   SAFETY_PARAM = MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV
 
-  TX_MSGS = [[0x1fd, 0], [0x1e1, 0]]
+  TX_MSGS = [[0x1fd, 0], [0x1e1, 0], [0x167, 0]]
+  FWD_BLACKLISTED_ADDRS = {2: [0x1fd, 0x167]}
+  RELAY_MALFUNCTION_ADDRS = {0: (0x1fd,)}
 
   MAX_RATE_UP = 7
   MAX_RATE_DOWN = 11
@@ -138,6 +140,76 @@ class TestMGNonEVSafety(TestMGSafety):
       self.assertTrue(self.safety.get_controls_allowed())
     self._rx(self._acc_state_msg(1))
     self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_hud_handoff_state_must_be_one(self):
+    # FVCM_HSC2_FrP02: only when controls are allowed, HandOffStrgWhlDetnStaHSC2 must be 1;
+    # otherwise controller TX is blocked and the stock frame passes through via fwd.
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      for byte5 in range(256):
+        dat = bytearray(8)
+        dat[5] = byte5
+        if controls_allowed:
+          expected = ((byte5 >> 3) & 0x3) == 1
+        else:
+          expected = False
+        self.assertEqual(expected, self._tx(libsafety_py.make_CANPacket(0x167, 0, bytes(dat))), (controls_allowed, byte5))
+
+  def _hud_dat(self, handoff=1):
+    dat = bytearray(8)
+    dat[5] = (handoff & 0x3) << 3
+    return bytes(dat)
+
+  def _hud_tx(self, handoff=1):
+    return libsafety_py.make_CANPacket(0x167, 0, self._hud_dat(handoff))
+
+  def test_fwd_hook(self):
+    # 0x167 forwarding is dynamic (fail-open): blocked while HUD TX is alive and controls allowed, forwarded otherwise.
+    # Keep HUD alive so the generic check sees it as blocked.
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    self.assertTrue(self._tx(self._hud_tx()))
+    super().test_fwd_hook()
+    # Fail-open: when HUD is stale, 0x167 is forwarded even if steering is still alive.
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+    # Other addrs still follow the blacklist.
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+  def test_hud_fwd_fail_open(self):
+    # FVCM_HSC2_FrP02 on bus 2 is blocked while HUD TX is alive and controls are allowed,
+    # and forwarded when HUD stops or controls are not allowed.
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    self.assertTrue(self._tx(self._hud_tx()))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x1fd))
+
+    # HUD TX keeps forwarding blocked
+    self.safety.set_timer(common.RT_INTERVAL)
+    self.assertEqual(-1, self.safety.safety_fwd_hook(2, 0x167))
+
+    # just past the window, forwarding is allowed
+    self.safety.set_timer(common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # Steering TX alone does not keep HUD forwarding blocked
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+    self.safety.init_tests()
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(1000000)
+    self.assertTrue(self._tx(self._torque_cmd_msg(0)))
+    self.safety.set_timer(1000000 + common.RT_INTERVAL + 1)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # When controls are not allowed, forwarding is always allowed
+    self.safety.set_controls_allowed(False)
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
+
+    # non-EV check only: EV mode never blocks HUD forwarding
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, 0)
+    self.safety.init_tests()
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, 0x167))
 
   def test_resume_button(self):
     for controls_allowed in (True, False):
