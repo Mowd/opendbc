@@ -61,7 +61,7 @@ class TestLkasHud(unittest.TestCase):
     cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=SimpleNamespace(carFingerprint=CAR.MG_HS))
     cc.last_fvcm_hud_sent_nanos = 0
 
-    cc_control = CarControl().as_reader()
+    cc_control = CarControl(enabled=True).as_reader()
     _, sends = cc.update(cc_control, cs, 100)
     self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 1)
 
@@ -71,6 +71,44 @@ class TestLkasHud(unittest.TestCase):
     cs.fvcm_hud_updated_nanos = 200
     _, sends = cc.update(cc_control, cs, 200)
     self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 1)
+
+  def test_restart_does_not_resend_stale_frame(self):
+    # Controller restart: last_fvcm_hud_sent_nanos is 0, but the buffered frame is old (>1 s).
+    cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=SimpleNamespace(carFingerprint=CAR.MG_HS))
+    cc.last_fvcm_hud_sent_nanos = 0
+    cs = SimpleNamespace(
+      fvcm_hud_raw=bytes.fromhex("0c90000000088480"),
+      fvcm_hud_updated_nanos=100,
+      out=SimpleNamespace(vEgoRaw=0.0, steeringTorque=0.0, steeringTorqueEps=0.0, brakePressed=False, cruiseState=SimpleNamespace(speed=0.0)),
+      eps_ctrl_sts=EPS_RELEASED, cruise_buttons_msg=None, acc_state=1, acc_go_notifier=False, lka_sys_status=1,
+    )
+    cc_control = CarControl(enabled=True).as_reader()
+    # now_nanos is 2 s after the frame: stale, must not send
+    _, sends = cc.update(cc_control, cs, 2_000_000_100)
+    self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 0)
+    # but a fresh frame at now_nanos is sent
+    cs.fvcm_hud_updated_nanos = 2_000_000_100
+    _, sends = cc.update(cc_control, cs, 2_000_000_100)
+    self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 1)
+
+  def test_pause_resume_does_not_resend_stale_frame(self):
+    # Controller pause/resume: last_fvcm_hud_sent_nanos is not 0, but the frame is stale (>1 s).
+    cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=SimpleNamespace(carFingerprint=CAR.MG_HS))
+    cc.last_fvcm_hud_sent_nanos = 1_000_000_000
+    cs = SimpleNamespace(
+      fvcm_hud_raw=bytes.fromhex("0c90000000088480"),
+      fvcm_hud_updated_nanos=1_500_000_000,
+      out=SimpleNamespace(vEgoRaw=0.0, steeringTorque=0.0, steeringTorqueEps=0.0, brakePressed=False, cruiseState=SimpleNamespace(speed=0.0)),
+      eps_ctrl_sts=EPS_RELEASED, cruise_buttons_msg=None, acc_state=1, acc_go_notifier=False, lka_sys_status=1,
+    )
+    cc_control = CarControl(enabled=True).as_reader()
+    # 502 ms stale
+    _, sends = cc.update(cc_control, cs, 2_002_000_000)
+    self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 0)
+    # 1501 ms stale
+    cs.fvcm_hud_updated_nanos = 1_500_000_001
+    _, sends = cc.update(cc_control, cs, 3_001_000_001)
+    self.assertEqual(sum(addr == 0x167 for addr, _, _ in sends), 0)
 
 
 if __name__ == "__main__":

@@ -139,11 +139,16 @@ static void mg_rx_hook(const CANPacket_t *msg) {
 
 static bool mg_fwd_hook(int bus_num, int addr) {
   // MG HS/ZS: replace the stock camera's HUD frame while the controller is alive.
-  // If it stops sending steering commands, forward the camera's fresh HUD so the car keeps receiving it.
+  // If the HUD stops (even when steering is still alive), forward the camera's fresh HUD so the car keeps receiving it.
+  // When controls are not allowed, always forward the stock frame so warnings are not lost during transitions or at init.
   bool block = safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
   if (block) {
-    uint32_t elapsed = safety_get_ts_elapsed(safety_ts, safety.mg_last_tx_ts);
-    block = elapsed <= MAX_RT_INTERVAL;
+    if (!safety.controls_allowed) {
+      block = false;
+    } else {
+      uint32_t elapsed_hud = safety_get_ts_elapsed(safety_ts, safety.mg_hud_tx_ts);
+      block = elapsed_hud <= MAX_RT_INTERVAL;
+    }
   }
   return block;
 }
@@ -183,15 +188,20 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
     bool steer_req = GET_BIT(msg, 35U);
     const TorqueSteeringLimits *limits = safety_setup.mg_non_ev ? &MG_NON_EV_STEERING_LIMITS : &MG_STEERING_LIMITS;
     tx = !steer_torque_cmd_checks(desired_torque, steer_req, *limits);
-    if (tx) {
-      safety.mg_last_tx_ts = safety_ts;
-    }
   }
 
-  // HUD (MG HS/ZS): HandOffStrgWhlDetnStaHSC2 must be 1; all other bits are unrestricted
+  // HUD (MG HS/ZS): only when controls are allowed, replace the stock frame with HSC2=1.
+  // Otherwise block controller TX so the stock frame (with warnings) passes through via fwd.
   if (msg->addr == 0x167U) {
-    uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
-    tx = handoff == 1U;
+    if (!safety.controls_allowed) {
+      tx = false;
+    } else {
+      uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
+      tx = handoff == 1U;
+      if (tx) {
+        safety.mg_hud_tx_ts = safety_ts;
+      }
+    }
   }
 
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
@@ -217,7 +227,7 @@ static safety_config mg_init(uint16_t param) {
   safety.mg_phev = GET_FLAG(param, MG_PARAM_PHEV);
   safety.mg_brake_switch = false;
   safety.mg_brake_pressure = false;
-  safety.mg_last_tx_ts = safety_ts;
+  safety.mg_hud_tx_ts = 0;
 
   static const CanMsg MG_TX_MSGS[] = {{0x1fd, 0, 8, .check_relay = true}};
   static const CanMsg MG_NON_EV_TX_MSGS[] = {

@@ -125,10 +125,30 @@ class CarController(CarControllerBase):
       can_sends.append(create_lka_steering(self.packer, (self.frame // self.params.STEER_STEP) % 16, apply_torque,
                                            steer, lka_status))
 
-    if self.CP.carFingerprint in NON_EV_CAR and CS.fvcm_hud_raw and CS.fvcm_hud_updated_nanos > self.last_fvcm_hud_sent_nanos:
-      # forward the camera's HUD only when it sends a new 0x167; never resend an old packet
-      can_sends.append(create_lkas_hud(CS.fvcm_hud_raw))
-      self.last_fvcm_hud_sent_nanos = CS.fvcm_hud_updated_nanos
+    hud_raws = getattr(CS, "fvcm_hud_raws", None)
+    if self.CP.carFingerprint in NON_EV_CAR:
+      if CC.enabled and hud_raws:
+        # forward every new 0x167 in the batch; never resend an old packet.
+        # Drop stale frames (older than 250 ms) to avoid sending expired data after a pause;
+        # during the pause fail-open already forwarded the camera's frames.
+        for raw, nanos in hud_raws:
+          if nanos > self.last_fvcm_hud_sent_nanos and (now_nanos - nanos) <= 250_000_000:
+            can_sends.append(create_lkas_hud(raw, force_hands_off=True))
+            self.last_fvcm_hud_sent_nanos = nanos
+      elif CC.enabled and CS.fvcm_hud_raw and CS.fvcm_hud_updated_nanos > self.last_fvcm_hud_sent_nanos:
+        # fallback for non-batched path (e.g. tests that set fvcm_hud_raw directly)
+        if (now_nanos - CS.fvcm_hud_updated_nanos) <= 250_000_000:
+          can_sends.append(create_lkas_hud(CS.fvcm_hud_raw, force_hands_off=True))
+        self.last_fvcm_hud_sent_nanos = CS.fvcm_hud_updated_nanos
+      elif not CC.enabled:
+        # not enabled: don't send HUD, let the stock frame through via fwd; just track timestamps
+        # to avoid resending stale data when re-enabled.
+        if hud_raws:
+          for _, nanos in hud_raws:
+            if nanos > self.last_fvcm_hud_sent_nanos:
+              self.last_fvcm_hud_sent_nanos = nanos
+        elif CS.fvcm_hud_updated_nanos > self.last_fvcm_hud_sent_nanos:
+          self.last_fvcm_hud_sent_nanos = CS.fvcm_hud_updated_nanos
 
     # MG HS cruise switches: tap a switch right after gateway cruise switch frames, with the next counter value
     # - stop and go: in Standstill Wait the ACC only moves off after RES, sent when openpilot's planner

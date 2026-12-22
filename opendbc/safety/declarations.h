@@ -353,7 +353,7 @@ typedef struct {
   bool mg_brake_switch;
   bool mg_brake_pressure;
   bool mg_phev;
-  uint32_t mg_last_tx_ts;
+  uint32_t mg_hud_tx_ts;
 } SafetyState;
 
 typedef struct {
