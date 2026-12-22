@@ -47,15 +47,6 @@ def create_cruise_buttons(packer, buttons_msg, counter, button):
   return packer.make_can_msg("GW_HSC2_FrP04", 0, values)
 
 
-def create_lkas_hud(stock_dat: bytes, force_hands_off: bool = True):
-  # FVCM_HSC2_FrP02: optionally force HandOffStrgWhlDetnStaHSC2 to 1.
-  # Preserve every other bit, including signals not named in the DBC.
-  dat = bytearray(stock_dat)
-  if force_hands_off:
-    dat[5] = (dat[5] & 0xE7) | 0x08
-  return 0x167, bytes(dat), 0
-
-
 def mg_checksum(address: int, sig, d: bytearray) -> int:
   if address in (0xC9, 0xAF):
     # MG HS ECM gas and HCU frames: byte 7 is the XOR of bytes 0-6
