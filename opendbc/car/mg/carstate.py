@@ -46,6 +46,9 @@ class CarState(CarStateBase):
     self.lka_sys_status = 0
     self.eps_ctrl_sts = 0
     self.acc_state = 0
+    self.fvcm_hud_raw = None
+    self.fvcm_hud_updated_nanos = 0
+    self.fvcm_hud_raws: list[tuple[bytes, int]] = []
 
   def update(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
@@ -87,6 +90,10 @@ class CarState(CarStateBase):
 
     ret.steerFaultTemporary = cp_cam.vl["FVCM_HSC2_FrP02"]["LDWSysFltStsHSC2"] != 0
     if non_ev:
+      hud_state = cp_cam.message_states[0x167]
+      self.fvcm_hud_raw = hud_state.raw
+      self.fvcm_hud_updated_nanos = hud_state.raw_updated_nanos
+      self.fvcm_hud_raws = list(hud_state.raws)
       # EPS LKA control status: 0 idle, 1 following the torque request, 4 locked out after the driver steers against
       # the request (MG HS ~3.4 Nm, MG ZS from ~0.7-2.5 Nm): no torque until the request is dropped and sent again,
       # which carcontroller does (EPS_LOCKOUT), so it isn't a fault; 3 latched fault: seen after requesting over
@@ -177,8 +184,8 @@ class CarState(CarStateBase):
 
   @staticmethod
   def get_can_parsers(CP):
-    # the stock camera's steering frame is only used for the dashboard LKA lamp, so it is optional
-    cam_messages = [("FVCM_HSC2_FrP03", float('nan'))] if CP.carFingerprint in NON_EV_CAR else []
+    # the stock camera's HUD frame is read for faults and to replace the HUD; the steering frame is only for the LKA lamp
+    cam_messages = [("FVCM_HSC2_FrP02", 0), ("FVCM_HSC2_FrP03", float('nan'))] if CP.carFingerprint in NON_EV_CAR else []
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, 2),
