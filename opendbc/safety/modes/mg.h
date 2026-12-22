@@ -137,6 +137,11 @@ static void mg_rx_hook(const CANPacket_t *msg) {
   }
 }
 
+static bool mg_fwd_hook(int bus_num, int addr) {
+  // MG HS/ZS: replace the stock camera's HUD frame instead of forwarding it to the car.
+  return safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
+}
+
 static bool mg_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits MG_STEERING_LIMITS = {
     .max_torque = 300,
@@ -165,6 +170,12 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
   };
 
   bool tx;
+
+  // HUD (MG HS/ZS): HandOffStrgWhlDetnStaHSC2 must be 1; all other bits are unrestricted
+  if (msg->addr == 0x167U) {
+    uint8_t handoff = (msg->data[5] >> 3U) & 0x3U;
+    tx = handoff == 1U;
+  }
 
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
   // fork: or only SpdDec / SpdInc while engaged, to move the stock ACC set speed (curve speed)
@@ -202,6 +213,7 @@ static safety_config mg_init(uint16_t param) {
   static const CanMsg MG_NON_EV_TX_MSGS[] = {
     {0x1fd, 0, 8, .check_relay = true},   // FVCM_HSC2_FrP03 (steering)
     {0x1e1, 0, 7, .check_relay = false},  // GW_HSC2_FrP04 (cruise switches, also sent by the gateway)
+    {0x167, 0, 8, .check_relay = false},  // FVCM_HSC2_FrP02 (HUD, with hands-off warning forced off)
   };
 
   static const RxCheck mg_rx_checks[] = {
@@ -270,6 +282,7 @@ const safety_hooks mg_hooks = {
   .init = mg_init,
   .rx = mg_rx_hook,
   .tx = mg_tx_hook,
+  .fwd = mg_fwd_hook,
   .get_checksum = mg_get_checksum,
   .compute_checksum = mg_compute_checksum,
   .get_counter = mg_get_counter,
