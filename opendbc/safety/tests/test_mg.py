@@ -115,6 +115,19 @@ class TestMGNonEVSafety(TestMGSafety):
     self._rx(self._acc_state_msg(1))
     self.assertFalse(self.safety.get_controls_allowed())
 
+  def test_hud_tx_does_not_block_steering(self):
+    # 0x167 must not fall through into the steering checks. Those checks decode the HUD
+    # bytes as torque and then reject the next real 0x1fd command.
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    torque = 0
+    for i in range(20):
+      self.safety.set_timer((i + 1) * 20000)
+      if i % 2 == 0:
+        self.assertTrue(self._tx(self._hud_tx()))
+      torque = min(70, torque + 7)
+      self.assertTrue(self._tx(self._torque_cmd_msg(torque)), torque)
+
   def test_hud_handoff_state_must_be_one(self):
     # FVCM_HSC2_FrP02: only when controls are allowed, HandOffStrgWhlDetnStaHSC2 must be 1;
     # otherwise controller TX is blocked and the stock frame passes through via fwd.

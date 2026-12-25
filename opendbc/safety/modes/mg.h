@@ -199,7 +199,7 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
 
   // Cruise switches (MG HS only): only Cancel at any time, or only RES while engaged to leave standstill
   // fork: or only SpdDec / SpdInc while engaged, to move the stock ACC set speed (curve speed)
-  if (msg->addr == 0x1e1U) {
+  else if (msg->addr == 0x1e1U) {
     // byte 0: SpdDec bit 2, SpdInc bit 3, Set bit 4, Rsm bit 5, Cancel bit 7; byte 2: DistDec bit 2, DistInc bit 3
     bool no_distance = (msg->data[2] & 0x0CU) == 0U;
     uint8_t switches = msg->data[0] & 0xBCU;
