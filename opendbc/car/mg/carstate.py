@@ -101,10 +101,16 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"] == 3
       self.eps_ctrl_sts = int(cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"])
 
-    # Cruise state
-    acc_state = cp.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"]
-    self.acc_state = int(acc_state)
-    ret.cruiseState.speed = cp.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"] * CV.KPH_TO_MS
+    # Cruise state. With openpilot longitudinal the radar is silent, and our own
+    # 0x242/0x246 are transmit echoes the parser ignores. Reading those messages
+    # would make them required and raise a CAN error once they time out.
+    if non_ev and self.CP.openpilotLongitudinalControl:
+      acc_state = 0
+      self.acc_state = 0
+    else:
+      acc_state = cp.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"]
+      self.acc_state = int(acc_state)
+      ret.cruiseState.speed = cp.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"] * CV.KPH_TO_MS
     if non_ev and self.CP.openpilotLongitudinalControl:
       # Radar is silenced, so its ACC state is not the cruise state. The gateway On bit is the
       # main switch seen with the stock ACC. pcmCruise is false, so enabled stays false and
