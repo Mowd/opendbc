@@ -1,13 +1,14 @@
 import numpy as np
 
 from opendbc.can.packer import CANPacker
-from opendbc.car import Bus
+from opendbc.car import Bus, make_tester_present_msg
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.mg.mgcan import create_cruise_buttons, create_lka_steering, create_lkas_hud
+from opendbc.car.mg.mgcan import (create_acc_command, create_cruise_buttons, create_lka_steering, create_lkas_hud,
+                                  create_radar_heartbeat, create_radar_hud)
 from opendbc.car.mg.speed_buttons import SpeedButtons
-from opendbc.car.mg.values import CarControllerParams, NON_EV_CAR
+from opendbc.car.mg.values import CAR, CarControllerParams, NON_EV_CAR
 
 # cruise switch tap timing, in gateway cruise switch frames (~30 ms each)
 BUTTON_PRESS_FRAMES = 4  # a real stalk press is ~6 frames, 3 is already enough
@@ -60,6 +61,7 @@ class CarController(CarControllerBase):
     self.eps_frozen_frames = 0
     self.eps_stuck_frames = 0
     self.last_fvcm_hud_sent_nanos = 0
+    self.radar_heartbeat_counter = 0
 
   def eps_request_ok(self, CS, lat_active: bool) -> bool:
     """Every steering frame: False while the request is dropped for the EPS to release (see EPS_LOCKOUT)."""
@@ -150,6 +152,32 @@ class CarController(CarControllerBase):
         elif CS.fvcm_hud_updated_nanos > self.last_fvcm_hud_sent_nanos:
           self.last_fvcm_hud_sent_nanos = CS.fvcm_hud_updated_nanos
 
+    # Experimental openpilot longitudinal. Stock ACC button taps stay off: the radar is silenced,
+    # and SET/RES are left for the driver to engage openpilot.
+    if self.CP.carFingerprint == CAR.MG_HS and getattr(self.CP, "openpilotLongitudinalControl", False):
+      if self.frame % 10 == 0:
+        can_sends.append(make_tester_present_msg(0x734, 0, suppress_response=True))
+      if self.frame % 2 == 0:
+        long_active = CC.longActive
+        standstill = bool(long_active and CS.out.standstill)
+        if standstill:
+          accel = self.params.STANDSTILL_ACCEL
+          acc_state = 6
+        elif long_active:
+          accel = float(np.clip(actuators.accel, self.params.ACCEL_MIN, self.params.ACCEL_MAX))
+          acc_state = 2
+        elif CC.enabled:
+          accel = 0.0
+          acc_state = 3  # Override, gas pressed: no acceleration request
+        else:
+          accel = 0.0
+          acc_state = 1  # Stand By
+        can_sends.append(create_acc_command(self.packer, accel, acc_state, long_active, standstill))
+        set_kph = CS.out.cruiseState.speed * CV.MS_TO_KPH
+        can_sends.append(create_radar_hud(self.packer, CC.enabled, set_kph))
+        can_sends.append(create_radar_heartbeat(self.radar_heartbeat_counter))
+        self.radar_heartbeat_counter = (self.radar_heartbeat_counter + 1) % 16
+
     # MG HS cruise switches: tap a switch right after gateway cruise switch frames, with the next counter value
     # - stop and go: in Standstill Wait the ACC only moves off after RES, sent when openpilot's planner
     #   (CC.cruiseControl.resume) and the radar's go prompt agree the lead has left
@@ -162,7 +190,8 @@ class CarController(CarControllerBase):
       self.last_brake_frame = self.frame
     braking = self.frame - self.last_brake_frame < BRAKE_CANCEL_HOLD_FRAMES
 
-    if self.CP.carFingerprint in NON_EV_CAR and CS.cruise_buttons_msg is not None:
+    if (self.CP.carFingerprint in NON_EV_CAR and CS.cruise_buttons_msg is not None and
+        not getattr(self.CP, "openpilotLongitudinalControl", False)):
       # fork: curve speed, lower the stock ACC set speed with -/+ taps (see speed_buttons.py)
       set_kph = CS.out.cruiseState.speed * CV.MS_TO_KPH
       driver_pressing = any(CS.cruise_buttons.values())

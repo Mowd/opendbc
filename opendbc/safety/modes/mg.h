@@ -2,6 +2,7 @@
 #define SAFETY_MODES_MG_H
 
 #include "opendbc/safety/declarations.h"
+#include "opendbc/safety/longitudinal.h"
 
 static uint32_t mg_get_checksum(const CANPacket_t *msg) {
   uint32_t checksum = msg->data[7];
@@ -123,8 +124,9 @@ static void mg_rx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // Cruise state
-  if (msg_matches(msg, 0x242U, 0U)) {
+  // Cruise state. With openpilot longitudinal the radar is silenced and 0x242 is our own frame,
+  // so engagement comes from the gateway SET/RES switches instead.
+  if (!safety_setup.mg_longitudinal && msg_matches(msg, 0x242U, 0U)) {
     uint8_t cruise_state = (msg->data[5] & 0x38U) >> 3;
     bool cruise_engaged = (cruise_state == 2U) ||  // Active
                           (cruise_state == 3U);    // Override
@@ -136,6 +138,24 @@ static void mg_rx_hook(const CANPacket_t *msg) {
     }
     pcm_cruise_check(cruise_engaged);
   }
+
+  if (safety_setup.mg_longitudinal && msg_matches(msg, 0x1e1U, 0U)) {
+    // byte 0: Set bit 4, Rsm bit 5, Cancel bit 7. Engage on the falling edge, matching buttonEnable.
+    bool set_button = (msg->data[0] & 0x10U) != 0U;
+    bool resume_button = (msg->data[0] & 0x20U) != 0U;
+    bool cancel_button = (msg->data[0] & 0x80U) != 0U;
+    bool set_released = safety_setup.mg_set_button_prev && !set_button;
+    bool resume_released = safety_setup.mg_resume_button_prev && !resume_button;
+    if (set_released || resume_released) {
+      enter_controls();
+    }
+    if (cancel_button) {
+      exit_controls();
+    }
+    safety_setup.mg_set_button_prev = set_button;
+    safety_setup.mg_resume_button_prev = resume_button;
+    safety.cruise_engaged_prev = safety.controls_allowed;
+  }
 }
 
 static bool mg_fwd_hook(int bus_num, int addr) {
@@ -143,6 +163,9 @@ static bool mg_fwd_hook(int bus_num, int addr) {
   // If the HUD stops (even when steering is still alive), forward the camera's fresh HUD so the car keeps receiving it.
   // When controls are not allowed, always forward the stock frame so warnings are not lost during transitions or at init.
   bool block = safety_setup.mg_non_ev && (bus_num == 2U) && (addr == 0x167U);
+  if (safety_setup.mg_longitudinal && (bus_num == 2U) && ((addr == 0x242) || (addr == 0x244) || (addr == 0x246))) {
+    return true;
+  }
   if (block) {
     if (!safety.controls_allowed) {
       block = false;
@@ -153,6 +176,12 @@ static bool mg_fwd_hook(int bus_num, int addr) {
   }
   return block;
 }
+
+static const LongitudinalLimits MG_LONG_LIMITS = {
+  .max_accel = 200,        // 2.00 m/s^2
+  .min_accel = -350,       // -3.50 m/s^2
+  .inactive_accel = 0,
+};
 
 static bool mg_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits MG_STEERING_LIMITS = {
@@ -182,6 +211,28 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
   };
 
   bool tx;
+
+  if (safety_setup.mg_longitudinal && ((msg->addr == 0x242U) || (msg->addr == 0x244U) || (msg->addr == 0x246U) || (msg->addr == 0x734U))) {
+    tx = true;
+    if (msg->addr == 0x242U) {
+      // ACCAccReqValHSC2: start bit 2, 11 bits, 0.005 m/s^2, offset -7.22. Checked in 0.01 m/s^2.
+      int raw_accel = (int)(((uint32_t)(msg->data[0] & 0x7U) << 8) | msg->data[1]);
+      int desired_accel = ((raw_accel * 5) - 7220) / 10;  // 0.01 m/s^2, truncated toward zero
+      bool accel_violation = longitudinal_accel_checks(desired_accel, MG_LONG_LIMITS);
+      bool requesting = ((msg->data[3] >> 4) & 0x3U) != 0U;  // ACCAccReqStsHSC2, packed on bits 4-5 of byte 3
+      bool checksum_violation = msg->data[7] != mg_compute_checksum(msg);
+      // A request is longitudinal actuation. Without it the frame may only carry the inactive request.
+      tx = !checksum_violation && !accel_violation && (get_longitudinal_allowed() || !requesting);
+    } else if (msg->addr == 0x244U) {
+      tx = msg->data[7] == mg_compute_checksum(msg);
+    } else if (msg->addr == 0x246U) {
+      tx = msg->data[7] == 0xFFU;
+    } else {
+      // 0x734: only tester present, which keeps the radar silent after the UDS disable
+      tx = (msg->data[0] == 0x02U) && (msg->data[1] == 0x3EU) && ((msg->data[2] == 0x00U) || (msg->data[2] == 0x80U));
+    }
+    return tx;
+  }
 
   // HUD (MG HS/ZS): only when controls are allowed, replace the stock frame with HSC2=1.
   // Otherwise block controller TX so the stock frame (with warnings) passes through via fwd.
@@ -221,18 +272,31 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
 static safety_config mg_init(uint16_t param) {
   const uint16_t MG_PARAM_NON_EV = 1;
   const uint16_t MG_PARAM_PHEV = 4;
+  const uint16_t MG_PARAM_LONG = 8;
   // ICE/PHEV (e.g. MG HS PHEV): gas and brake come from different messages than the EVs
   safety_setup.mg_non_ev = GET_FLAG(param, MG_PARAM_NON_EV);
   safety.mg_phev = GET_FLAG(param, MG_PARAM_PHEV);
   safety.mg_brake_switch = false;
   safety.mg_brake_pressure = false;
   safety.mg_hud_tx_ts = 0;
+  safety_setup.mg_longitudinal = GET_FLAG(param, MG_PARAM_LONG);
+  safety_setup.mg_set_button_prev = false;
+  safety_setup.mg_resume_button_prev = false;
 
   static const CanMsg MG_TX_MSGS[] = {{0x1fd, 0, 8, .check_relay = true}};
   static const CanMsg MG_NON_EV_TX_MSGS[] = {
     {0x1fd, 0, 8, .check_relay = true},   // FVCM_HSC2_FrP03 (steering)
     {0x1e1, 0, 7, .check_relay = false},  // GW_HSC2_FrP04 (cruise switches, also sent by the gateway)
     {0x167, 0, 8, .check_relay = false},  // FVCM_HSC2_FrP02 (HUD, with hands-off warning forced off)
+  };
+  static const CanMsg MG_LONG_TX_MSGS[] = {
+    {0x1fd, 0, 8, .check_relay = true},
+    {0x1e1, 0, 7, .check_relay = false},
+    {0x167, 0, 8, .check_relay = false},
+    {0x242, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP00, acceleration request
+    {0x244, 0, 8, .check_relay = true},   // radar heartbeat seen with 0x242, not in the DBC
+    {0x246, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP02
+    {0x734, 0, 8, .check_relay = false},  // radar tester present, keeps the UDS silence
   };
 
   static const RxCheck mg_rx_checks[] = {
@@ -256,6 +320,16 @@ static safety_config mg_init(uint16_t param) {
     {.msg = {{0xaf,  0, 8, .frequency = 100U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // GW_HSC2_HCU_FrP00 (brake switch)
   };
 
+  // openpilot longitudinal: 0x242 is transmitted by openpilot, so it is not an RX requirement
+  static const RxCheck mg_long_rx_checks[] = {
+    {.msg = {{0x23c, 0, 8, .frequency = 50U,  .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{0xc9,  0, 8, .frequency = 100U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{0x1ec, 0, 8, .frequency = 50U,  .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{0x214, 0, 6, .frequency = 50U,  .ignore_checksum = true, .max_counter = 3U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{0xaf,  0, 8, .frequency = 100U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{0x1e1, 0, 7, .frequency = 33U,  .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+  };
+
   // MG HS 1.5 ICE: the same without the HCU brake switch
   static const RxCheck mg_ice_rx_checks[] = {
     {.msg = {{0x23c, 0, 8, .frequency = 50U,  .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // SCS_HSC2_FrP19 (speed)
@@ -266,7 +340,10 @@ static safety_config mg_init(uint16_t param) {
   };
 
   safety_config ret;
-  if (safety_setup.mg_non_ev && safety.mg_phev) {
+  if (safety_setup.mg_longitudinal && safety_setup.mg_non_ev && safety.mg_phev) {
+    SET_RX_CHECKS(mg_long_rx_checks, ret);
+    SET_TX_MSGS(MG_LONG_TX_MSGS, ret);
+  } else if (safety_setup.mg_non_ev && safety.mg_phev) {
     SET_RX_CHECKS(mg_non_ev_rx_checks, ret);
     SET_TX_MSGS(MG_NON_EV_TX_MSGS, ret);
   } else if (safety_setup.mg_non_ev) {

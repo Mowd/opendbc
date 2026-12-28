@@ -380,6 +380,9 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
 
   bool mg_non_ev;
+  bool mg_longitudinal;
+  bool mg_set_button_prev;
+  bool mg_resume_button_prev;
 
   bool nissan_alt_eps;
 

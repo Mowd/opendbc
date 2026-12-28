@@ -346,5 +346,127 @@ class TestMGHSICESafety(TestMGNonEVSafety):
       self.assertFalse(self._rx(msg), make_msg.__name__)
 
 
+class TestMGLongSafety(TestMGNonEVSafety):
+  # Experimental openpilot longitudinal on the MG HS PHEV. Lateral rules stay the same.
+  SAFETY_PARAM = MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV | MgSafetyFlags.LONG
+  TX_MSGS = [[0x1fd, 0], [0x1e1, 0], [0x167, 0], [0x242, 0], [0x244, 0], [0x246, 0], [0x734, 0]]
+  RELAY_MALFUNCTION_ADDRS = {0: (0x1fd, 0x242, 0x244, 0x246)}
+  FWD_BLACKLISTED_ADDRS = {2: [0x1fd, 0x167, 0x242, 0x244, 0x246]}
+
+  BUTTONS_SET = bytes.fromhex("50c00000000000")
+
+  def _button_rx(self, dat):
+    return libsafety_py.make_CANPacket(0x1e1, 0, dat)
+
+  def _pcm_status_msg(self, enable):
+    # Engagement is the falling edge of SET, not the radar ACC state.
+    if enable:
+      self._rx(self._button_rx(self.BUTTONS_SET))
+      return self._button_rx(self.BUTTONS_IDLE)
+    return self._button_rx(self.BUTTONS_CANCEL)
+
+  def _acc_cmd_msg(self, accel, request=True):
+    values = {
+      "ACCAccReqValHSC2": accel,
+      "ACCAccReqStsHSC2": 1 if request else 0,
+      "ACCSysSts_RadarHSC2": 2 if request else 1,
+      "ACCMinBrkReqStsHSC2": 1,
+      "ACCReqBrkPrfrdHSC2": 1,
+      "ChACCShtdwnMdHSC2": 3,
+    }
+    return self.packer.make_can_msg_safety("RADAR_HSC2_FrP00", 0, values)
+
+  def test_cruise_states(self):
+    # Radar ACC state must not engage openpilot longitudinal.
+    self.safety.set_controls_allowed(False)
+    for state in range(8):
+      self._rx(self._acc_state_msg(state))
+      self.assertFalse(self.safety.get_controls_allowed(), state)
+
+  def test_standstill_engaged(self):
+    pass
+
+  def test_rx_counters(self):
+    # 0x242 is transmitted by openpilot in this mode, so its counter is not an RX check
+    for make_msg in (self._speed_msg, self._torque_driver_msg, self._user_brake_msg):
+      self._reset_safety_hooks()
+      for _ in range(8):
+        self.assertTrue(self._rx(make_msg(0)))
+      msg = make_msg(0)
+      for _ in range(common.MAX_WRONG_COUNTERS + 1):
+        valid = self._rx(msg)
+      self.assertFalse(valid, make_msg.__name__)
+
+  def test_rx_checksums(self):
+    for make_msg in (self._speed_msg, self._torque_driver_msg, self._user_gas_msg):
+      self._reset_safety_hooks()
+      self.assertTrue(self._rx(make_msg(0)), make_msg.__name__)
+      msg = make_msg(0)
+      msg[0].data[3 if make_msg == self._torque_driver_msg else 7] ^= 0xff
+      self.assertFalse(self._rx(msg), make_msg.__name__)
+
+  def test_set_release_engages(self):
+    self.safety.set_controls_allowed(False)
+    self._rx(self._button_rx(self.BUTTONS_SET))
+    self.assertFalse(self.safety.get_controls_allowed())
+    self._rx(self._button_rx(self.BUTTONS_IDLE))
+    self.assertTrue(self.safety.get_controls_allowed())
+
+  def test_cancel_and_brake_disengage(self):
+    self._rx(self._pcm_status_msg(True))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self._rx(self._button_rx(self.BUTTONS_CANCEL))
+    self.assertFalse(self.safety.get_controls_allowed())
+
+  def test_accel_limits_and_inactive_request(self):
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self._acc_cmd_msg(0.0, request=False)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(0.0, request=True)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(-1.0, request=True)))
+
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._acc_cmd_msg(2.0, request=True)))
+    self.assertTrue(self._tx(self._acc_cmd_msg(-3.5, request=True)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(2.05, request=True)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(-3.55, request=True)))
+
+    bad = self._acc_cmd_msg(0.0, request=False)
+    bad[0].data[7] ^= 0xFF
+    self.assertFalse(self._tx(bad))
+
+  def test_heartbeat_and_hud_frames(self):
+    heartbeat = bytearray(bytes.fromhex("7f7f23048c1fff00"))
+    crc = 0xFF
+    for b in heartbeat[:7]:
+      crc ^= b
+      for _ in range(8):
+        crc = ((crc << 1) ^ 0x1D) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+    heartbeat[7] = crc ^ 0xFF
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x244, 0, bytes(heartbeat))))
+    heartbeat[7] ^= 0xFF
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x244, 0, bytes(heartbeat))))
+
+    hud = bytearray(8)
+    hud[7] = 0xFF
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x246, 0, bytes(hud))))
+    hud[7] = 0x00
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x246, 0, bytes(hud))))
+
+  def test_tester_present_only(self):
+    self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x734, 0, bytes.fromhex("023e800000000000"))))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x734, 0, bytes.fromhex("0328030100000000"))))
+
+  def test_default_mode_blocks_longitudinal_tx(self):
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV)
+    self.safety.init_tests()
+    self.assertFalse(self._tx(self._acc_cmd_msg(0.0, request=False)))
+
+
+class TestMGLongDefaultsBlockTx(TestMGNonEVSafety):
+  def test_radar_frames_blocked_when_long_flag_off(self):
+    values = {"ACCAccReqValHSC2": 0.0, "ACCSysSts_RadarHSC2": 1}
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("RADAR_HSC2_FrP00", 0, values)))
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -56,6 +56,64 @@ def create_lkas_hud(stock_dat: bytes, force_hands_off: bool = True):
   return 0x167, bytes(dat), 0
 
 
+def create_acc_command(packer, accel, acc_state, long_active, standstill):
+  # RADAR_HSC2_FrP00 (0x242). Scale and flags follow HS route 140:
+  # Active requests used ACCAccReqSts 1 while the ABS honored them; standstill held -2.0 m/s^2
+  # with ACCSdslReq 1. ACCMinBrkReqSts and ACCReqBrkPrfrd stayed 1, ChACCShtdwnMd stayed 3.
+  requesting = long_active or standstill
+  values = {
+    "ACCAccReqValHSC2": accel if requesting else 0.0,
+    "ACCMinBrkReqStsHSC2": 1,
+    "ACCReqBrkPrfrdHSC2": 1,
+    "ACCAccReqStsHSC2": 1 if requesting else 0,
+    "ACCGoReqHSC2": 0,
+    "ACCSysFltSts_SCSHSC2": 0,
+    "ACCSysSts_RadarHSC2": acc_state,
+    "ChACCShtdwnMdHSC2": 3,
+    "ACCAccReqValTolMaxHSC2": 0,
+    "ACCAccReqValTolMinHSC2": 0,
+    "ACCSdslReq_RadarHSC2": 1 if standstill else 0,
+  }
+  return packer.make_can_msg("RADAR_HSC2_FrP00", 0, values)
+
+
+def create_radar_hud(packer, enabled, set_speed_kph):
+  # RADAR_HSC2_FrP02 (0x246). Route 140 byte 7 was 0xFF on every frame; the DBC names no checksum.
+  # AEB is reported off: silencing the radar removes stock AEB.
+  values = {
+    "ACCDrvrSelTrgtSpd_RadarHSC2": set_speed_kph if enabled else 0.0,
+    "ACCObjDet_RadarHSC2": 0,
+    "AEBMsgReqHSC2": 5,  # AEB is switched off
+    "ACCMsgReqHSC2": 3 if enabled else 0,
+    "ACCDetObjDistLvl_RadarHSC2": 0,
+    "ACCDrvrSeldTrgtDistLvl_RadarHSC2": 0,
+    "ACCSysCanclReq_RadarHSC2": 0,
+    "RdrCalPrgsReqHSC2": 0,
+    "ACCGoNotfr_RadarHSC2": 0,
+    "ACCSysFltSts_RadarHSC2": 0,
+    "ACCDrvrTkovReqHSC2": 0,
+    "FCWSysFltSts_RadarHSC2": 0,
+    "FCWSnstvtLvl_RadarHSC2": 0,
+    "AEBPedtrnDspCmdHSC2": 1,
+    "FCWrnngSts_RadarHSC2": 0,
+    "FCWDspCmd_RadarHSC2": 0,
+    "AEBDspCmd_RadarHSC2": 1,
+  }
+  addr, dat, bus = packer.make_can_msg("RADAR_HSC2_FrP02", 0, values)
+  dat = bytearray(dat)
+  dat[7] = 0xFF
+  return addr, bytes(dat), bus
+
+
+def create_radar_heartbeat(counter):
+  # 0x244 is not in mg.dbc. On HS route 140 it matched 0x242/0x246 in rate and buses,
+  # CRC-8 J1850, counter in the low nibble of byte 4, and this otherwise constant payload.
+  dat = bytearray(bytes.fromhex("7f7f23048c1fff00"))
+  dat[4] = 0x80 | (counter & 0x0F)
+  dat[7] = mg_checksum(0x244, None, dat)
+  return 0x244, bytes(dat), 0
+
+
 def mg_checksum(address: int, sig, d: bytearray) -> int:
   if address in (0xC9, 0xAF):
     # MG HS ECM gas and HCU frames: byte 7 is the XOR of bytes 0-6
