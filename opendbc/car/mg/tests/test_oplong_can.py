@@ -5,7 +5,7 @@ from opendbc.can.packer import CANPacker
 from opendbc.can.parser import CANParser
 from opendbc.car import Bus
 from opendbc.car.mg.carstate import CarState
-from opendbc.car.mg.mgcan import create_radar_hud
+from opendbc.car.mg.mgcan import create_acc_command, create_radar_hud
 from opendbc.car.mg.values import CAR, DBC
 
 
@@ -40,3 +40,20 @@ class TestOpenpilotLongCan(unittest.TestCase):
     addr, dat, bus = create_radar_hud(packer, True, 40.0)
     parser.update([(0, [(addr, dat, bus)])])
     self.assertAlmostEqual(parser.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"], 40.0, places=1)
+
+  def test_accel_and_brake_request_flags_match_stock(self):
+    packer = CANPacker(DBC[CAR.MG_HS]["pt"])
+    parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP00", 50)], 0)
+
+    addr, dat, bus = create_acc_command(packer, 0.4, 2, True, False)
+    parser.update([(0, [(addr, dat, bus)])])
+    accel = parser.vl["RADAR_HSC2_FrP00"]
+    self.assertAlmostEqual(accel["ACCAccReqValHSC2"], 0.4, places=2)
+    self.assertEqual(accel["ACCAccReqStsHSC2"], 0)
+    self.assertAlmostEqual(accel["ACCAccReqValTolMaxHSC2"], 3.175, places=3)
+
+    addr, dat, bus = create_acc_command(packer, -1.0, 2, True, False)
+    parser.update([(0, [(addr, dat, bus)])])
+    brake = parser.vl["RADAR_HSC2_FrP00"]
+    self.assertAlmostEqual(brake["ACCAccReqValHSC2"], -1.0, places=2)
+    self.assertEqual(brake["ACCAccReqStsHSC2"], 1)

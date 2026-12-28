@@ -58,20 +58,23 @@ def create_lkas_hud(stock_dat: bytes, force_hands_off: bool = True):
 
 def create_acc_command(packer, accel, acc_state, long_active, standstill):
   # RADAR_HSC2_FrP00 (0x242). Scale and flags follow HS route 140:
-  # Active requests used ACCAccReqSts 1 while the ABS honored them; standstill held -2.0 m/s^2
-  # with ACCSdslReq 1. ACCMinBrkReqSts and ACCReqBrkPrfrd stayed 1, ChACCShtdwnMd stayed 3.
+  # Positive accel used ACCAccReqSts 0. Braking used ACCAccReqSts 1. Route 154 sent sts 1
+  # with positive accel, and the car decelerated while openpilot asked to speed up.
+  # Tolerance stayed 3.175 on every stock frame. Standstill held -2.0 m/s^2 with ACCSdslReq 1.
+  # ACCMinBrkReqSts and ACCReqBrkPrfrd stayed 1, ChACCShtdwnMd stayed 3.
   requesting = long_active or standstill
+  accel_cmd = accel if requesting else 0.0
   values = {
-    "ACCAccReqValHSC2": accel if requesting else 0.0,
+    "ACCAccReqValHSC2": accel_cmd,
     "ACCMinBrkReqStsHSC2": 1,
     "ACCReqBrkPrfrdHSC2": 1,
-    "ACCAccReqStsHSC2": 1 if requesting else 0,
+    "ACCAccReqStsHSC2": 1 if requesting and accel_cmd < 0.0 else 0,
     "ACCGoReqHSC2": 0,
     "ACCSysFltSts_SCSHSC2": 0,
     "ACCSysSts_RadarHSC2": acc_state,
     "ChACCShtdwnMdHSC2": 3,
-    "ACCAccReqValTolMaxHSC2": 0,
-    "ACCAccReqValTolMinHSC2": 0,
+    "ACCAccReqValTolMaxHSC2": 3.175,
+    "ACCAccReqValTolMinHSC2": 3.175,
     "ACCSdslReq_RadarHSC2": 1 if standstill else 0,
   }
   return packer.make_can_msg("RADAR_HSC2_FrP00", 0, values)

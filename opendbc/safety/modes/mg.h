@@ -219,7 +219,10 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
       int raw_accel = (int)(((uint32_t)(msg->data[0] & 0x7U) << 8) | msg->data[1]);
       int desired_accel = ((raw_accel * 5) - 7220) / 10;  // 0.01 m/s^2, truncated toward zero
       bool accel_violation = longitudinal_accel_checks(desired_accel, MG_LONG_LIMITS);
-      bool requesting = ((msg->data[3] >> 4) & 0x3U) != 0U;  // ACCAccReqStsHSC2, packed on bits 4-5 of byte 3
+      // Stock accel uses ACCAccReqSts 0, and braking uses 1. Either a brake status or a non-zero
+      // accel is a longitudinal request. The inactive frame is status 0 and 0 m/s^2.
+      bool brake_request = ((msg->data[3] >> 4) & 0x3U) != 0U;  // ACCAccReqStsHSC2, packed on bits 4-5 of byte 3
+      bool requesting = brake_request || (desired_accel != 0);
       bool checksum_violation = msg->data[7] != mg_compute_checksum(msg);
       // A request is longitudinal actuation. Without it the frame may only carry the inactive request.
       tx = !checksum_violation && !accel_violation && (get_longitudinal_allowed() || !requesting);

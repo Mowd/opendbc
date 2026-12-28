@@ -367,12 +367,15 @@ class TestMGLongSafety(TestMGNonEVSafety):
 
   def _acc_cmd_msg(self, accel, request=True):
     values = {
-      "ACCAccReqValHSC2": accel,
-      "ACCAccReqStsHSC2": 1 if request else 0,
+      "ACCAccReqValHSC2": accel if request else 0.0,
+      # Stock positive accel keeps ACCAccReqSts at 0. Braking sets it to 1.
+      "ACCAccReqStsHSC2": 1 if request and accel < 0.0 else 0,
       "ACCSysSts_RadarHSC2": 2 if request else 1,
       "ACCMinBrkReqStsHSC2": 1,
       "ACCReqBrkPrfrdHSC2": 1,
       "ChACCShtdwnMdHSC2": 3,
+      "ACCAccReqValTolMaxHSC2": 3.175,
+      "ACCAccReqValTolMinHSC2": 3.175,
     }
     return self.packer.make_can_msg_safety("RADAR_HSC2_FrP00", 0, values)
 
@@ -421,7 +424,7 @@ class TestMGLongSafety(TestMGNonEVSafety):
   def test_accel_limits_and_inactive_request(self):
     self.safety.set_controls_allowed(False)
     self.assertTrue(self._tx(self._acc_cmd_msg(0.0, request=False)))
-    self.assertFalse(self._tx(self._acc_cmd_msg(0.0, request=True)))
+    self.assertFalse(self._tx(self._acc_cmd_msg(1.0, request=True)))
     self.assertFalse(self._tx(self._acc_cmd_msg(-1.0, request=True)))
 
     self.safety.set_controls_allowed(True)
