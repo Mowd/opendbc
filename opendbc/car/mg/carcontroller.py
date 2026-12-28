@@ -173,7 +173,8 @@ class CarController(CarControllerBase):
           accel = 0.0
           acc_state = 1  # Stand By
         can_sends.append(create_acc_command(self.packer, accel, acc_state, long_active, standstill))
-        set_kph = CS.out.cruiseState.speed * CV.MS_TO_KPH
+        # vCruise is already km/h. cruiseState.speed stayed 0 on route 152, so the cluster showed no set speed.
+        set_kph = CS.out.vCruise if 0.0 < CS.out.vCruise < 255.0 else 0.0
         can_sends.append(create_radar_hud(self.packer, CC.enabled, set_kph))
         can_sends.append(create_radar_heartbeat(self.radar_heartbeat_counter))
         self.radar_heartbeat_counter = (self.radar_heartbeat_counter + 1) % 16

@@ -1,9 +1,12 @@
 import unittest
 from types import SimpleNamespace
 
+from opendbc.can.packer import CANPacker
+from opendbc.can.parser import CANParser
 from opendbc.car import Bus
 from opendbc.car.mg.carstate import CarState
-from opendbc.car.mg.values import CAR
+from opendbc.car.mg.mgcan import create_radar_hud
+from opendbc.car.mg.values import CAR, DBC
 
 
 def parsers(openpilot_long: bool):
@@ -25,3 +28,15 @@ class TestOpenpilotLongCan(unittest.TestCase):
     state.update(can_parsers)
     self.assertIn(0x242, can_parsers[Bus.pt].addresses)
     self.assertIn(0x246, can_parsers[Bus.pt].addresses)
+
+  def test_openpilot_long_leaves_set_speed_for_card(self):
+    state, can_parsers = parsers(True)
+    cs = state.update(can_parsers)
+    self.assertEqual(cs.cruiseState.speed, 0.0)
+
+  def test_cluster_set_speed_uses_kmh(self):
+    packer = CANPacker(DBC[CAR.MG_HS]["pt"])
+    parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP02", 10)], 0)
+    addr, dat, bus = create_radar_hud(packer, True, 40.0)
+    parser.update([(0, [(addr, dat, bus)])])
+    self.assertAlmostEqual(parser.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"], 40.0, places=1)

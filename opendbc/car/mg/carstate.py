@@ -119,7 +119,9 @@ class CarState(CarStateBase):
       ret.cruiseState.available = self.cruise_buttons_msg["CCSwStsOnSwA_h2HSC2"] == 1
       ret.cruiseState.enabled = False
       ret.cruiseState.standstill = ret.standstill
-      ret.cruiseState.speed = ret.vCruise if ret.vCruise > 0 else 0
+      # vCruise is written by card after this update, and cruiseState.speed is m/s.
+      # card fills the openpilot set speed once vCruise is known.
+      ret.cruiseState.speed = 0.0
       self.acc_go_notifier = False
       prev_cruise_buttons = self.cruise_buttons
       self.cruise_buttons = {sig: int(self.cruise_buttons_msg[sig]) for sig in CRUISE_BUTTONS}
