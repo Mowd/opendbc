@@ -77,7 +77,15 @@ def create_acc_command(packer, accel, acc_state, long_active, standstill):
     "ACCAccReqValTolMinHSC2": 3.175,
     "ACCSdslReq_RadarHSC2": 1 if standstill else 0,
   }
-  return packer.make_can_msg("RADAR_HSC2_FrP00", 0, values)
+  addr, dat, bus = packer.make_can_msg("RADAR_HSC2_FrP00", 0, values)
+  # Route 140, all 87055 frames: byte 4 is 0xFF, and byte 3 keeps 0x8F set.
+  # Those bits are unnamed in the DBC, so the packer sends 0. Route 156 still
+  # slowed from 21.5 to 17.4 km/h with no lead while requesting +0.26 and +0.49.
+  dat = bytearray(dat)
+  dat[3] |= 0x8F
+  dat[4] = 0xFF
+  dat[7] = mg_checksum(0x242, None, dat)
+  return addr, bytes(dat), bus
 
 
 def create_radar_hud(packer, enabled, set_speed_kph):
