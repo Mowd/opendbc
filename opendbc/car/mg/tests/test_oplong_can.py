@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from opendbc.can.packer import CANPacker
 from opendbc.can.parser import CANParser
 from opendbc.car import Bus
+from opendbc.car.structs import CarControl
+from opendbc.car.mg.carcontroller import EPS_RELEASED, CarController
 from opendbc.car.mg.carstate import CarState
 from opendbc.car.mg.mgcan import create_acc_command, create_radar_hud, mg_checksum
 from opendbc.car.mg.values import CAR, DBC
@@ -33,6 +35,9 @@ class TestOpenpilotLongCan(unittest.TestCase):
     state, can_parsers = parsers(True)
     cs = state.update(can_parsers)
     self.assertEqual(cs.cruiseState.speed, 0.0)
+    # longcontrol cannot leave stopping while cruise standstill is true
+    self.assertTrue(cs.standstill)
+    self.assertFalse(cs.cruiseState.standstill)
 
   def test_cluster_set_speed_uses_kmh(self):
     packer = CANPacker(DBC[CAR.MG_HS]["pt"])
@@ -84,3 +89,63 @@ class TestOpenpilotLongCan(unittest.TestCase):
     self.assertEqual(dat[3], 0x8F)
     self.assertEqual(dat[4], 0xFF)
     self.assertEqual(dat[5], 0xC8)
+
+  def test_go_request_matches_stock_launch_frame(self):
+    # Route 140 leaves standstill with ACCGoReq 1, state 2, and byte 3 0xCF.
+    packer = CANPacker(DBC[CAR.MG_HS]["pt"])
+    parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP00", 50)], 0)
+    addr, dat, bus = create_acc_command(packer, 0.4, 2, True, False, go_req=True)
+    self.assertEqual(dat[3], 0xCF)
+    self.assertEqual(dat[4], 0xFF)
+    self.assertEqual(dat[7], mg_checksum(0x242, None, bytearray(dat)))
+    parser.update([(0, [(addr, dat, bus)])])
+    accel = parser.vl["RADAR_HSC2_FrP00"]
+    self.assertEqual(accel["ACCGoReqHSC2"], 1)
+    self.assertEqual(accel["ACCSysSts_RadarHSC2"], 2)
+    self.assertEqual(accel["ACCSdslReq_RadarHSC2"], 0)
+    self.assertAlmostEqual(accel["ACCAccReqValHSC2"], 0.4, places=2)
+
+  def test_controller_leaves_standstill_when_accel_turns_positive(self):
+    # Route 156 stayed in state 6 at -2.0 m/s^2 after the lead moved, until the driver pressed the accelerator.
+    cp = SimpleNamespace(carFingerprint=CAR.MG_HS, openpilotLongitudinalControl=True)
+    cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=cp)
+    cs = SimpleNamespace(
+      out=SimpleNamespace(vEgoRaw=0.0, steeringTorque=0.0, steeringTorqueEps=0.0, brakePressed=False,
+                          standstill=True, vCruise=40.0),
+      eps_ctrl_sts=EPS_RELEASED,
+      lka_sys_status=1,
+      fvcm_hud_raw=None,
+      fvcm_hud_updated_nanos=0,
+      fvcm_hud_raws=None,
+      cruise_buttons_msg=None,
+    )
+    parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP00", 50)], 0)
+
+    hold = CarControl(enabled=True, longActive=True)
+    hold.actuators.accel = -2.0
+    hold = hold.as_reader()
+    # ACC command is sent every other controller frame
+    _, sends = cc.update(hold, cs, 0)
+    acc = next(dat for addr, dat, _ in sends if addr == 0x242)
+    parser.update([(0, [(0x242, acc, 0)])])
+    self.assertEqual(parser.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"], 6)
+    self.assertAlmostEqual(parser.vl["RADAR_HSC2_FrP00"]["ACCAccReqValHSC2"], -2.0, places=2)
+    self.assertEqual(parser.vl["RADAR_HSC2_FrP00"]["ACCGoReqHSC2"], 0)
+
+    go = CarControl(enabled=True, longActive=True)
+    go.actuators.accel = 0.4
+    go = go.as_reader()
+    cc.update(go, cs, 0)
+    _, sends = cc.update(go, cs, 0)
+    acc = next(dat for addr, dat, _ in sends if addr == 0x242)
+    # frame 1 sent nothing; the go command is on the next even frame
+    if not any(addr == 0x242 for addr, _, _ in sends):
+      _, sends = cc.update(go, cs, 0)
+      acc = next(dat for addr, dat, _ in sends if addr == 0x242)
+    parser.update([(0, [(0x242, acc, 0)])])
+    launched = parser.vl["RADAR_HSC2_FrP00"]
+    self.assertEqual(launched["ACCSysSts_RadarHSC2"], 2)
+    self.assertEqual(launched["ACCGoReqHSC2"], 1)
+    self.assertEqual(launched["ACCSdslReq_RadarHSC2"], 0)
+    self.assertAlmostEqual(launched["ACCAccReqValHSC2"], 0.4, places=2)
+    self.assertEqual(acc[3], 0xCF)

@@ -56,7 +56,7 @@ def create_lkas_hud(stock_dat: bytes, force_hands_off: bool = True):
   return 0x167, bytes(dat), 0
 
 
-def create_acc_command(packer, accel, acc_state, long_active, standstill):
+def create_acc_command(packer, accel, acc_state, long_active, standstill, go_req=False):
   # RADAR_HSC2_FrP00 (0x242). Scale and flags follow HS route 140:
   # Positive accel used ACCAccReqSts 0. Braking used ACCAccReqSts 1. Route 154 sent sts 1
   # with positive accel, and the car decelerated while openpilot asked to speed up.
@@ -69,7 +69,7 @@ def create_acc_command(packer, accel, acc_state, long_active, standstill):
     "ACCMinBrkReqStsHSC2": 1,
     "ACCReqBrkPrfrdHSC2": 1,
     "ACCAccReqStsHSC2": 1 if requesting and accel_cmd < 0.0 else 0,
-    "ACCGoReqHSC2": 0,
+    "ACCGoReqHSC2": 1 if go_req else 0,
     "ACCSysFltSts_SCSHSC2": 0,
     "ACCSysSts_RadarHSC2": acc_state,
     "ChACCShtdwnMdHSC2": 3,

@@ -118,7 +118,11 @@ class CarState(CarStateBase):
       self.cruise_buttons_msg = copy.copy(cp.vl["GW_HSC2_FrP04"])
       ret.cruiseState.available = self.cruise_buttons_msg["CCSwStsOnSwA_h2HSC2"] == 1
       ret.cruiseState.enabled = False
-      ret.cruiseState.standstill = ret.standstill
+      # longcontrol stays in stopping while cruise standstill is true, even after
+      # the lead leaves and shouldStop clears. Route 156 held -2.0 m/s^2 with
+      # resume set until the driver pressed the accelerator. This car auto-resumes,
+      # so leave cruise standstill false and let shouldStop hold the stop.
+      ret.cruiseState.standstill = False
       # vCruise is written by card after this update, and cruiseState.speed is m/s.
       # card fills the openpilot set speed once vCruise is known.
       ret.cruiseState.speed = 0.0

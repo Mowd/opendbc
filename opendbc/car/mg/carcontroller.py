@@ -62,6 +62,8 @@ class CarController(CarControllerBase):
     self.eps_stuck_frames = 0
     self.last_fvcm_hud_sent_nanos = 0
     self.radar_heartbeat_counter = 0
+    self.acc_hold_last = False
+    self.acc_go_frames = 0
 
   def eps_request_ok(self, CS, lat_active: bool) -> bool:
     """Every steering frame: False while the request is dropped for the EPS to release (see EPS_LOCKOUT)."""
@@ -159,20 +161,36 @@ class CarController(CarControllerBase):
         can_sends.append(make_tester_present_msg(0x734, 0, suppress_response=True))
       if self.frame % 2 == 0:
         long_active = CC.longActive
-        standstill = bool(long_active and CS.out.standstill)
-        if standstill:
+        # Hold only while stopped and longitudinal control is still asking to stay stopped.
+        # Route 156 kept state 6 and -2.0 after the planner wanted to move, because the
+        # hold followed vehicle standstill alone. Stock route 140 leaves the hold with
+        # state 2, ACCGoReq 1 for about 0.5 s, and a positive accel request.
+        hold = bool(long_active and CS.out.standstill and actuators.accel <= 0.0)
+        if hold:
+          self.acc_go_frames = 0
+        elif long_active and CS.out.standstill and self.acc_hold_last:
+          self.acc_go_frames = 50  # 0.5 s at 100 Hz
+        self.acc_hold_last = hold
+        go_req = self.acc_go_frames > 0
+        if go_req:
+          self.acc_go_frames -= 1
+        if hold:
           accel = self.params.STANDSTILL_ACCEL
           acc_state = 6
+          standstill = True
         elif long_active:
           accel = float(np.clip(actuators.accel, self.params.ACCEL_MIN, self.params.ACCEL_MAX))
           acc_state = 2
+          standstill = False
         elif CC.enabled:
           accel = 0.0
           acc_state = 3  # Override, gas pressed: no acceleration request
+          standstill = False
         else:
           accel = 0.0
           acc_state = 1  # Stand By
-        can_sends.append(create_acc_command(self.packer, accel, acc_state, long_active, standstill))
+          standstill = False
+        can_sends.append(create_acc_command(self.packer, accel, acc_state, long_active, standstill, go_req))
         # vCruise is already km/h. cruiseState.speed stayed 0 on route 152, so the cluster showed no set speed.
         set_kph = CS.out.vCruise if 0.0 < CS.out.vCruise < 255.0 else 0.0
         can_sends.append(create_radar_hud(self.packer, CC.enabled, set_kph))
