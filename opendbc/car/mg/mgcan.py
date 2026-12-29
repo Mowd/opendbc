@@ -48,6 +48,13 @@ def create_cruise_buttons(packer, buttons_msg, counter, button):
 
 
 def mg_checksum(address: int, sig, d: bytearray) -> int:
+  if address in (0xC9, 0xAF):
+    # MG HS ECM gas and HCU frames: byte 7 is the XOR of bytes 0-6
+    xor = 0
+    for byte in d[:7]:
+      xor ^= byte
+    return xor
+
   if address == 0x1EC:
     torque = ((d[0] & 0x7) << 8) | d[1]
     valid = (d[0] >> 3) & 1

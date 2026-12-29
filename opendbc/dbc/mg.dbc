@@ -37,14 +37,17 @@ BU_: FVCM GW Diagnostics EPS SCSABS Tester
 
 BO_ 175 GW_HSC2_HCU_FrP00: 8 GW
  SG_ EPTAccelActuPosHSC2 : 7|8@0+ (0.392157,0) [0|100] "%"  FVCM
+ SG_ EPTAccelActuPosAlvRCHSC2 : 47|4@0+ (1,0) [0|15] ""  FVCM
  SG_ EPTAccelActuPosVHSC2 : 43|1@0+ (1,0) [0|1] ""  FVCM
  SG_ EPTBrkPdlDscrtInptStsHSC2 : 31|1@0+ (1,0) [0|1] ""  FVCM
  SG_ EPTBrkPdlDscrtInptStsVHSC2 : 16|1@0+ (1,0) [0|1] ""  FVCM
  SG_ EPTStCmdOn_h1HSC2 : 17|1@0+ (1,0) [0|1] ""  FVCM
+ SG_ EPTXorHSC2 : 63|8@0+ (1,0) [0|255] ""  FVCM
 
 BO_ 201 Tester_HSC2_ECM_FrP00: 8 Tester
  SG_ AccelActuPosHSC2 : 39|8@0+ (0.392157,0) [0|100] "%"  FVCM
  SG_ AccelActuPosVHSC2 : 31|1@0+ (1,0) [0|1] ""  FVCM
+ SG_ AccelActuPosXorHSC2 : 63|8@0+ (1,0) [0|255] ""  FVCM
 
 BO_ 251 GW_HSC2_ECM_FrP27: 8 GW
  SG_ ACCStsHSC2 : 2|1@0+ (1,0) [0|1] "" XXX
