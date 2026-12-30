@@ -20,9 +20,9 @@ POWER_FRAME = 0x16C
 # 0x16C kept repeating the coast frame.
 SILENCE_NORMAL = b"\x28\x83\x01"
 SILENCE_NORMAL_AND_NM = b"\x28\x83\x03"
-PROGRAMMING_SESSION = b"\x10\x02"
 EXTENDED_SESSION = b"\x10\x03"
 OBSERVE_S = 0.25
+SUBNET_OBSERVE_S = 0.15
 SCAN_S = 0.02
 
 
@@ -101,9 +101,17 @@ def restore_radar_silence(can_recv, can_send) -> None:
   disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=SILENCE_NORMAL_AND_NM)
 
 
+def silence_radar_subnet(can_recv, can_send, subnet: int) -> bytes | None:
+  # High nibble 1-14 selects one subnet. Route 16b showed 0x16C still arriving on
+  # bus 0 after the all-network commands, so the radar may have applied those
+  # commands to only one of its own buses.
+  radar_uds(can_recv, can_send, EXTENDED_SESSION)
+  communication_type = ((subnet & 0x0F) << 4) | 0x03
+  return radar_uds(can_recv, can_send, bytes([0x28, 0x03, communication_type]))
+
+
 def silence_radar_for_longitudinal(can_recv, can_send, communication_control=None,
-                                   observe_s: float = OBSERVE_S, scan_s: float = SCAN_S,
-                                   scan: bool = True) -> dict[int, int]:
+                                   observe_s: float = OBSERVE_S) -> dict[int, int]:
   """Silence the MG HS radar, then keep going until 0x16C stops or the radar-side steps are exhausted.
 
   openpilot may transmit 0x16C only after the stock frame is absent. A remaining stock
@@ -135,29 +143,30 @@ def silence_radar_for_longitudinal(can_recv, can_send, communication_control=Non
       raise RuntimeError("MG HS radar 0x242 still present")
 
   if counts[POWER_FRAME] > 0:
-    # Route 169 rejected ECU reset with 7F 11 83, engineIsRunning. Programming session
-    # is the remaining radar step that can run while the car is READY.
-    carlog.error("MG HS 0x16C still present; requesting radar programming session 0x10 02")
-    resp = radar_uds(can_recv, can_send, PROGRAMMING_SESSION)
-    carlog.error(f"MG HS programming session response {None if resp is None else resp.hex()}")
-    if uds_accepted(resp, b"\x50\x02"):
-      counts = observe_silence(can_recv, observe_s)
-      carlog.error(f"MG HS after programming session: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
-      if counts[POWER_FRAME] == 0 and counts[RADAR_FRAME] == 0:
+    # Route 16b rejected programming session with 7F 10 83, the same engineIsRunning
+    # code that rejected reset. Subnet commands stay on the radar and can run while READY.
+    carlog.error("MG HS 0x16C still present; trying radar subnet communication control")
+    for subnet in range(1, 15):
+      resp = silence_radar_subnet(can_recv, can_send, subnet)
+      carlog.error(f"MG HS subnet {subnet} response {None if resp is None else resp.hex()}")
+      counts = observe_silence(can_recv, min(observe_s, SUBNET_OBSERVE_S))
+      carlog.error(f"MG HS after subnet {subnet}: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
+      if counts[RADAR_FRAME] > 0:
+        carlog.error("MG HS radar 0x242 returned during subnet silence; not starting openpilot longitudinal")
+        raise RuntimeError("MG HS radar 0x242 still present")
+      if counts[POWER_FRAME] == 0:
         carlog.error("MG HS stock 0x16C stopped; openpilot can send the power request")
         return counts
-    carlog.error("MG HS programming session did not stop 0x16C; restoring radar silence")
+    carlog.error("MG HS subnet silence did not stop 0x16C; restoring radar silence")
     restore_radar_silence(can_recv, can_send)
     counts = observe_silence(can_recv, observe_s)
     carlog.error(f"MG HS after restoring silence: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
     if counts[RADAR_FRAME] > 0:
-      carlog.error("MG HS radar 0x242 returned after programming session; not starting openpilot longitudinal")
+      carlog.error("MG HS radar 0x242 returned after subnet silence; not starting openpilot longitudinal")
       raise RuntimeError("MG HS radar 0x242 still present")
 
   if counts[POWER_FRAME] > 0:
     carlog.error("MG HS stock 0x16C still present; openpilot will not transmit 0x16C")
-    if scan:
-      scan_diagnostic_responders(can_recv, can_send, scan_s)
   else:
     carlog.error("MG HS stock 0x16C stopped; openpilot can send the power request")
   return counts

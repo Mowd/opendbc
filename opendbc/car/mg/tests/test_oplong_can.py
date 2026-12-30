@@ -361,8 +361,9 @@ class TestOpenpilotLongCan(unittest.TestCase):
       def send(self, msgs):
         sent.extend(msgs)
         for msg in msgs:
-          if msg.address == 0x734 and msg.dat.startswith(b"\x02\x10\x02"):
-            self.reply = bytes.fromhex("0250020000000000")
+          # Subnet 1 is communication type 0x13. Stop 0x16C only after that command.
+          if msg.address == 0x734 and msg.dat.startswith(b"\x03\x28\x03\x13"):
+            self.reply = bytes.fromhex("026803aaaaaaaaaa")
             self.power = False
 
     state = BusState()
@@ -373,11 +374,11 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
     self.assertEqual(state.commands, [b"\x28\x83\x01", b"\x28\x83\x03"])
-    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x02\x10\x02") for msg in sent))
-    self.assertFalse(any(msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
+    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x03\x28\x03\x13") for msg in sent))
+    self.assertFalse(any(msg.dat.startswith(b"\x02\x10\x02") or msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
     self.assertEqual(counts[0x242], 0)
     self.assertEqual(counts[0x16C], 0)
 
@@ -387,7 +388,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
         return [[]]
 
       def send(self, msgs):
-        raise AssertionError("programming session should not run when 0x16C already stopped")
+        raise AssertionError("subnet silence should not run when 0x16C already stopped")
 
     bus = BusState()
     commands = []
@@ -397,7 +398,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(bus.recv, bus.send, observe_s=0.02, scan=False)
+      counts = silence_radar_for_longitudinal(bus.recv, bus.send, observe_s=0.02)
 
     self.assertEqual(commands, [b"\x28\x83\x01"])
     self.assertEqual(counts[0x16C], 0)
@@ -406,11 +407,20 @@ class TestOpenpilotLongCan(unittest.TestCase):
     coast = bytes.fromhex("06a03960ffffffff")
 
     class BusState:
+      def __init__(self):
+        self.reply = None
+
       def recv(self, wait_for_one=False):
-        return [[CanData(0x16C, coast, 0)]]
+        frames = [CanData(0x16C, coast, 0)]
+        if self.reply is not None:
+          frames.append(CanData(0x73C, self.reply, 0))
+          self.reply = None
+        return [frames]
 
       def send(self, msgs):
-        return None
+        for msg in msgs:
+          if msg.address == 0x734 and msg.dat[1] in (0x10, 0x28):
+            self.reply = bytes.fromhex("037f3131aaaaaaaa")
 
     state = BusState()
 
@@ -418,7 +428,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
     self.assertGreater(counts[0x16C], 0)
     self.assertEqual(counts[0x242], 0)
@@ -438,7 +448,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
       with self.assertRaises(RuntimeError):
-        silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+        silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
   def test_silence_recounts_one_leftover_radar_frame(self):
     class BusState:
@@ -460,7 +470,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
     self.assertEqual(counts[0x242], 0)
     self.assertEqual(counts[0x16C], 0)
