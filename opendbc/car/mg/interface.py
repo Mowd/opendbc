@@ -9,6 +9,9 @@ from opendbc.car.mg.values import CAR, NON_EV_CAR, MgFlags, MgSafetyFlags
 # Front radar diagnostic request. HS fingerprint response is 0x73C. Bus 0 is the ADAS CAN at the harness.
 RADAR_ADDR = 0x734
 
+# hs-oplong control run. HS ICE and PHEV share a fingerprint. Missing 0xAF must never silence the radar.
+HS_STOCK_RADAR_TEST = True
+
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
@@ -32,8 +35,8 @@ class CarInterface(CarInterfaceBase):
 
     ret.steerControlType = structs.CarParams.SteerControlType.torque
     ret.radarUnavailable = True
-    # Experimental: MG HS only. Default off, so stock ACC and stock AEB stay in place.
-    ret.alphaLongitudinalAvailable = candidate == CAR.MG_HS
+    # Select the mode before init so CAN parsing, controller and Panda agree even with a saved alpha toggle.
+    ret.alphaLongitudinalAvailable = candidate == CAR.MG_HS and not HS_STOCK_RADAR_TEST
     ret.openpilotLongitudinalControl = bool(alpha_long) and ret.alphaLongitudinalAvailable
     if ret.openpilotLongitudinalControl:
       # Stock ACC is gone with the radar, so SET/RES engage openpilot and it can resume from a stop.
