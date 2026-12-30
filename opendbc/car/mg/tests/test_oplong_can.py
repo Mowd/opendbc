@@ -270,16 +270,31 @@ class TestOpenpilotLongCan(unittest.TestCase):
     accel = CarControl(enabled=True, longActive=True)
     accel.actuators.accel = 0.5
     accel = accel.as_reader()
+    # Route 165: stock 0x16C is still on bus 0, so openpilot must not add another frame.
+    cs.stock_power_nanos = 1_000_000_000
+    _, sends = cc.update(accel, cs, 1_010_000_000)
+    self.assertFalse(any(addr == 0x16C for addr, _, _ in sends))
+
     last = None
-    for _ in range(30):
-      _, sends = cc.update(accel, cs, 0)
+    for i in range(30):
+      now = 1_100_000_000 + i * 10_000_000
+      _, sends = cc.update(accel, cs, now)
       last = next(dat for addr, dat, _ in sends if addr == 0x16C)
     self.assertEqual(last[2], 0x79)
     self.assertGreaterEqual(last[1], 174)
 
     brake = CarControl(enabled=True, longActive=True)
     brake.actuators.accel = -1.0
-    _, sends = cc.update(brake.as_reader(), cs, 0)
+    _, sends = cc.update(brake.as_reader(), cs, 1_400_000_000)
     coast = next(dat for addr, dat, _ in sends if addr == 0x16C)
     self.assertEqual(coast[1], 0xA0)
     self.assertEqual(coast[2], 0x39)
+
+  def test_interface_records_stock_power_frame(self):
+    cp = CarInterface.get_params(CAR.MG_HS, {0: {0xAF: 8}}, [], True, False, False)
+    ci = CarInterface(cp)
+    coast = bytes.fromhex("06a03960ffffffff")
+    ci.update([(5_000_000, [(0x16C, coast, 0), (0x16C, coast, 128)])])
+    self.assertEqual(ci.CS.stock_power_nanos, 5_000_000)
+    ci.update([(6_000_000, [(0x16C, coast, 128)])])
+    self.assertEqual(ci.CS.stock_power_nanos, 5_000_000)

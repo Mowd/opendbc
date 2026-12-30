@@ -348,6 +348,8 @@ typedef struct {
   uint32_t mg_hud_tx_ts;
   uint16_t mg_power_candidate_prev;
   bool mg_power_candidate_valid;
+  uint32_t mg_power_rx_ts;
+  bool mg_power_rx_seen;
 } SafetyState;
 
 typedef struct {

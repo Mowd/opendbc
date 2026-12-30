@@ -468,8 +468,19 @@ class TestMGLongSafety(TestMGNonEVSafety):
     dat = bytes([(counter << 4) | flag, byte1, byte2, checksum, 0xFF, 0xFF, 0xFF, 0xFF])
     return libsafety_py.make_CANPacket(0x16C, 0, dat)
 
+  def _stock_power_rx(self):
+    return libsafety_py.make_CANPacket(0x16C, 0, bytes.fromhex("06a03960ffffffff"))
+
   def test_power_request_limits(self):
+    # Route 165 kept the stock frame alive. A second 0x16C must stay blocked until it stops.
+    self.safety.set_timer(1_000_000)
+    self.assertTrue(self._rx(self._stock_power_rx()))
+    # 0x16C is outside the DBC RX checks. The forward hook is what records it.
+    self.safety.safety_fwd_hook(0, 0x16C)
     self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._power_msg(0, None)))
+
+    self.safety.set_timer(1_050_001)
     self.assertTrue(self._tx(self._power_msg(0, None)))
     self.assertFalse(self._tx(self._power_msg(1, 174)))
 

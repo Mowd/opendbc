@@ -159,6 +159,13 @@ static void mg_rx_hook(const CANPacket_t *msg) {
 }
 
 static bool mg_fwd_hook(int bus_num, int addr) {
+  // 0x16C is not in the DBC, so the RX hook never sees it. Forwarding still sees
+  // the stock frame on bus 0. Route 165 showed a second transmitter causes bus-off.
+  if (safety_setup.mg_longitudinal && (bus_num == 0) && (addr == 0x16C)) {
+    safety.mg_power_rx_ts = safety_ts;
+    safety.mg_power_rx_seen = true;
+  }
+
   // MG HS/ZS: replace the stock camera's HUD frame while the controller is alive.
   // If the HUD stops (even when steering is still alive), forward the camera's fresh HUD so the car keeps receiving it.
   // When controls are not allowed, always forward the stock frame so warnings are not lost during transitions or at init.
@@ -253,6 +260,10 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
       }
       torque = torque && layout;
       tx = coast || (torque && get_longitudinal_allowed());
+      // Do not transmit while the stock frame is still arriving. 50 ms is five missed frames.
+      if (!safety.mg_power_rx_seen || (safety_get_ts_elapsed(safety_ts, safety.mg_power_rx_ts) < 50000U)) {
+        tx = false;
+      }
       if (tx && torque && safety.mg_power_candidate_valid) {
         int delta = (int)candidate - (int)safety.mg_power_candidate_prev;
         if (delta < 0) {
@@ -319,6 +330,8 @@ static safety_config mg_init(uint16_t param) {
   safety.mg_hud_tx_ts = 0;
   safety.mg_power_candidate_prev = 160U;
   safety.mg_power_candidate_valid = false;
+  safety.mg_power_rx_ts = 0U;
+  safety.mg_power_rx_seen = false;
   safety_setup.mg_longitudinal = GET_FLAG(param, MG_PARAM_LONG);
   safety_setup.mg_set_button_prev = false;
   safety_setup.mg_resume_button_prev = false;
@@ -336,7 +349,7 @@ static safety_config mg_init(uint16_t param) {
     {0x242, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP00, acceleration request
     {0x244, 0, 8, .check_relay = true},   // radar heartbeat seen with 0x242, not in the DBC
     {0x246, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP02
-    {0x16c, 0, 8, .check_relay = false},  // stock power request; the silenced bus still repeats the last coast frame
+    {0x16c, 0, 8, .check_relay = false},  // allowed only after the stock 0x16C has stopped
     {0x734, 0, 8, .check_relay = false},  // radar tester present, keeps the UDS silence
   };
 

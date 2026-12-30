@@ -163,20 +163,24 @@ class CarController(CarControllerBase):
     if self.CP.carFingerprint == CAR.MG_HS and getattr(self.CP, "openpilotLongitudinalControl", False):
       if self.frame % 10 == 0:
         can_sends.append(make_tester_present_msg(0x734, 0, suppress_response=True))
-      # 0x16C is the stock power request, 100 Hz. After the radar is silenced the
-      # bus keeps one frozen coast frame, and route 164 did not accelerate on 0x242 alone.
-      # Stay in coast while stopped unless the planner is already asking to move.
-      power_target = None
-      if CC.longActive and (not CS.out.standstill or actuators.accel > 0.0):
-        power_target = power_candidate_from_accel(float(actuators.accel))
-      if power_target is None:
-        self.acc_power_candidate = POWER_COAST
-        power_candidate = None
-      else:
-        self.acc_power_candidate = step_power_candidate(self.acc_power_candidate, power_target)
-        power_candidate = self.acc_power_candidate
-      can_sends.append(create_acc_power_request(self.acc_power_counter, power_candidate))
-      self.acc_power_counter = (self.acc_power_counter + 1) % 16
+      # 0x16C is the stock power request, 100 Hz. Route 165 still received the stock
+      # frame on bus 0 after radar silence. Sending our own 0x16C beside it caused
+      # bit errors and bus-off. Transmit only after that stock frame has been absent
+      # for 50 ms. Stay in coast while stopped unless the planner is already asking to move.
+      stock_power_nanos = getattr(CS, "stock_power_nanos", 0)
+      stock_power_alive = stock_power_nanos != 0 and (now_nanos - stock_power_nanos) < 50_000_000
+      if stock_power_nanos != 0 and not stock_power_alive:
+        power_target = None
+        if CC.longActive and (not CS.out.standstill or actuators.accel > 0.0):
+          power_target = power_candidate_from_accel(float(actuators.accel))
+        if power_target is None:
+          self.acc_power_candidate = POWER_COAST
+          power_candidate = None
+        else:
+          self.acc_power_candidate = step_power_candidate(self.acc_power_candidate, power_target)
+          power_candidate = self.acc_power_candidate
+        can_sends.append(create_acc_power_request(self.acc_power_counter, power_candidate))
+        self.acc_power_counter = (self.acc_power_counter + 1) % 16
       if self.frame % 2 == 0:
         long_active = CC.longActive
         # Hold only while stopped and longitudinal control is still asking to stay stopped.

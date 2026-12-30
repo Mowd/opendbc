@@ -54,3 +54,13 @@ class CarInterface(CarInterfaceBase):
       if not disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=communication_control):
         carlog.error("MG HS radar disable failed; not starting openpilot longitudinal")
         raise RuntimeError("MG HS radar UDS disable failed")
+
+  def update(self, can_packets):
+    # 0x16C is not in the MG DBC. Route 165 kept receiving the stock frame on bus 0
+    # after radar silence, and transmitting another 0x16C drove the bus off.
+    if self.CP.carFingerprint == CAR.MG_HS and self.CP.openpilotLongitudinalControl:
+      for nanos, frames in can_packets:
+        for address, _dat, src in frames:
+          if address == 0x16C and src == 0:
+            self.CS.stock_power_nanos = nanos
+    return super().update(can_packets)
