@@ -345,9 +345,13 @@ class TestOpenpilotLongCan(unittest.TestCase):
         self.power = True
         self.radar = True
         self.commands = []
+        self.reply = None
 
       def recv(self, wait_for_one=False):
         frames = []
+        if self.reply is not None:
+          frames.append(CanData(0x73C, self.reply, 0))
+          self.reply = None
         if self.radar:
           frames.append(CanData(0x242, radar, 0))
         if self.power:
@@ -356,22 +360,24 @@ class TestOpenpilotLongCan(unittest.TestCase):
 
       def send(self, msgs):
         sent.extend(msgs)
+        for msg in msgs:
+          if msg.address == 0x734 and msg.dat.startswith(b"\x02\x10\x02"):
+            self.reply = bytes.fromhex("0250020000000000")
+            self.power = False
 
     state = BusState()
 
     def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
       state.commands.append(com_cont_req)
       state.radar = False
-      # 0x28 83 01 stops the radar frames. 0x16C stops only after the reset step.
-      if com_cont_req == b"\x28\x83\x03" and any(msg.dat.startswith(b"\x02\x11\x01") for msg in sent):
-        state.power = False
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
 
-    self.assertEqual(state.commands, [b"\x28\x83\x01", b"\x28\x83\x03", b"\x28\x83\x03"])
-    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
+    self.assertEqual(state.commands, [b"\x28\x83\x01", b"\x28\x83\x03"])
+    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x02\x10\x02") for msg in sent))
+    self.assertFalse(any(msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
     self.assertEqual(counts[0x242], 0)
     self.assertEqual(counts[0x16C], 0)
 
@@ -381,7 +387,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
         return [[]]
 
       def send(self, msgs):
-        raise AssertionError("reset should not run when 0x16C already stopped")
+        raise AssertionError("programming session should not run when 0x16C already stopped")
 
     bus = BusState()
     commands = []
@@ -391,7 +397,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(bus.recv, bus.send, observe_s=0.02, reset_wait_s=0.02)
+      counts = silence_radar_for_longitudinal(bus.recv, bus.send, observe_s=0.02, scan=False)
 
     self.assertEqual(commands, [b"\x28\x83\x01"])
     self.assertEqual(counts[0x16C], 0)
@@ -412,7 +418,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
-      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
 
     self.assertGreater(counts[0x16C], 0)
     self.assertEqual(counts[0x242], 0)
@@ -432,4 +438,52 @@ class TestOpenpilotLongCan(unittest.TestCase):
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
       with self.assertRaises(RuntimeError):
-        silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)
+        silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+
+  def test_silence_recounts_one_leftover_radar_frame(self):
+    class BusState:
+      def __init__(self):
+        self.leftover = 1
+
+      def recv(self, wait_for_one=False):
+        if self.leftover:
+          self.leftover -= 1
+          return [[CanData(0x242, b"\x00" * 8, 0)]]
+        return [[]]
+
+      def send(self, msgs):
+        return None
+
+    state = BusState()
+
+    def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      return True
+
+    with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, scan=False)
+
+    self.assertEqual(counts[0x242], 0)
+    self.assertEqual(counts[0x16C], 0)
+
+  def test_diagnostic_scan_records_tester_present_reply(self):
+    from opendbc.car.mg.interface import scan_diagnostic_responders
+
+    class BusState:
+      def __init__(self):
+        self.reply = None
+
+      def recv(self, wait_for_one=False):
+        if self.reply is None:
+          return [[]]
+        reply = self.reply
+        self.reply = None
+        return [[CanData(reply, bytes.fromhex("027e000000000000"), 0)]]
+
+      def send(self, msgs):
+        for msg in msgs:
+          if msg.address == 0x734:
+            self.reply = 0x73C
+
+    state = BusState()
+    responders = scan_diagnostic_responders(state.recv, state.send, 0.001)
+    self.assertEqual(responders, [0x73C])
