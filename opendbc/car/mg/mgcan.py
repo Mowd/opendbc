@@ -1,3 +1,5 @@
+import numpy as np
+
 from opendbc.car.crc import CRC8J1850
 
 
@@ -123,6 +125,61 @@ def create_radar_heartbeat(counter):
   dat[4] = 0x80 | (counter & 0x0F)
   dat[7] = mg_checksum(0x244, None, dat)
   return 0x244, bytes(dat), 0
+
+
+# 0x16C is not in the MG DBC. Route 140 rlogs (174109 frames) and 1139 frames from
+# the other local HS logs use this layout:
+# - coast: flag 6, byte 1 0xA0, byte 2 0x39, candidate 160
+# - torque: flag 6 and byte 2 0x79 for candidate 157-255
+# - high torque: flag 7 and byte 2 0x78 for candidate 256-327, byte 1 = candidate - 256
+# Counter is the high nibble of byte 0. Bytes 4-7 are 0xFF.
+# Checksum: byte 3 = -(counter + byte 1), and one less when a torque byte 1 is even.
+POWER_COAST = 160
+POWER_TORQUE_MIN = 157
+POWER_TORQUE_MAX = 327
+POWER_STEP = 3  # candidate counts per 10 ms frame
+POWER_COAST_ACCEL = -0.35
+# Median route 140 candidate while ACC was active, no pedal, speed above 3 m/s.
+POWER_ACCEL_MAP = [-0.35, 0.0, 0.5, 1.0, 1.5, 1.65]
+POWER_CANDIDATE_MAP = [160, 174, 218, 258, 308, 327]
+
+
+def power_candidate_from_accel(accel: float) -> int | None:
+  if accel <= POWER_COAST_ACCEL:
+    return None
+  candidate = int(round(float(np.interp(accel, POWER_ACCEL_MAP, POWER_CANDIDATE_MAP))))
+  return int(np.clip(candidate, POWER_COAST, POWER_TORQUE_MAX))
+
+
+def step_power_candidate(current: int, target: int, step: int = POWER_STEP) -> int:
+  if target > current:
+    return min(current + step, target)
+  if target < current:
+    return max(current - step, target)
+  return current
+
+
+def create_acc_power_request(counter: int, candidate: int | None):
+  # candidate None sends the stock coast frame. Torque candidates stay inside the
+  # route 140 range so a bad map cannot request more than stock ACC did.
+  dat = bytearray(b"\x00\x00\x00\x00\xff\xff\xff\xff")
+  counter &= 0x0F
+  if candidate is None:
+    flag, byte1, byte2 = 6, POWER_COAST, 0x39
+  else:
+    candidate = int(np.clip(candidate, POWER_TORQUE_MIN, POWER_TORQUE_MAX))
+    if candidate >= 256:
+      flag, byte1, byte2 = 7, candidate - 256, 0x78
+    else:
+      flag, byte1, byte2 = 6, candidate, 0x79
+  dat[0] = (counter << 4) | flag
+  dat[1] = byte1
+  dat[2] = byte2
+  checksum = (-(counter + byte1)) & 0xFF
+  if byte2 in (0x78, 0x79) and (byte1 & 1) == 0:
+    checksum = (checksum - 1) & 0xFF
+  dat[3] = checksum
+  return 0x16C, bytes(dat), 0
 
 
 def mg_checksum(address: int, sig, d: bytearray) -> int:

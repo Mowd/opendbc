@@ -212,7 +212,7 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
 
   bool tx;
 
-  if (safety_setup.mg_longitudinal && ((msg->addr == 0x242U) || (msg->addr == 0x244U) || (msg->addr == 0x246U) || (msg->addr == 0x734U))) {
+  if (safety_setup.mg_longitudinal && ((msg->addr == 0x242U) || (msg->addr == 0x244U) || (msg->addr == 0x246U) || (msg->addr == 0x16CU) || (msg->addr == 0x734U))) {
     tx = true;
     if (msg->addr == 0x242U) {
       // ACCAccReqValHSC2: start bit 2, 11 bits, 0.005 m/s^2, offset -7.22. Checked in 0.01 m/s^2.
@@ -230,6 +230,41 @@ static bool mg_tx_hook(const CANPacket_t *msg) {
       tx = msg->data[7] == mg_compute_checksum(msg);
     } else if (msg->addr == 0x246U) {
       tx = msg->data[7] == 0xFFU;
+    } else if (msg->addr == 0x16CU) {
+      // Stock power request. Coast is the inactive frame. Torque is allowed only
+      // while longitudinal control is allowed, inside the route 140 candidate range.
+      uint8_t counter = msg->data[0] >> 4;
+      uint8_t flag = msg->data[0] & 0x0FU;
+      uint8_t byte1 = msg->data[1];
+      uint8_t byte2 = msg->data[2];
+      uint8_t checksum = (uint8_t)(-(counter + byte1));
+      if (((byte2 == 0x78U) || (byte2 == 0x79U)) && ((byte1 & 1U) == 0U)) {
+        checksum = (uint8_t)(checksum - 1U);
+      }
+      bool layout = (msg->data[4] == 0xFFU) && (msg->data[5] == 0xFFU) && (msg->data[6] == 0xFFU) && (msg->data[7] == 0xFFU) && (msg->data[3] == checksum);
+      bool coast = layout && (flag == 6U) && (byte1 == 0xA0U) && (byte2 == 0x39U);
+      uint16_t candidate = byte1;
+      bool torque = false;
+      if ((flag == 6U) && (byte2 == 0x79U) && (byte1 >= 157U)) {
+        torque = true;
+      } else if ((flag == 7U) && (byte2 == 0x78U)) {
+        candidate = (uint16_t)(256U + byte1);
+        torque = candidate <= 327U;
+      }
+      torque = torque && layout;
+      tx = coast || (torque && get_longitudinal_allowed());
+      if (tx && torque && safety.mg_power_candidate_valid) {
+        int delta = (int)candidate - (int)safety.mg_power_candidate_prev;
+        if (delta < 0) {
+          delta = -delta;
+        }
+        // Controller steps by 3. Allow 8 so one delayed frame does not block the next request.
+        tx = delta <= 8;
+      }
+      if (tx) {
+        safety.mg_power_candidate_prev = coast ? 160U : candidate;
+        safety.mg_power_candidate_valid = true;
+      }
     } else {
       // 0x734: only tester present, which keeps the radar silent after the UDS disable
       tx = (msg->data[0] == 0x02U) && (msg->data[1] == 0x3EU) && ((msg->data[2] == 0x00U) || (msg->data[2] == 0x80U));
@@ -282,6 +317,8 @@ static safety_config mg_init(uint16_t param) {
   safety.mg_brake_switch = false;
   safety.mg_brake_pressure = false;
   safety.mg_hud_tx_ts = 0;
+  safety.mg_power_candidate_prev = 160U;
+  safety.mg_power_candidate_valid = false;
   safety_setup.mg_longitudinal = GET_FLAG(param, MG_PARAM_LONG);
   safety_setup.mg_set_button_prev = false;
   safety_setup.mg_resume_button_prev = false;
@@ -299,6 +336,7 @@ static safety_config mg_init(uint16_t param) {
     {0x242, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP00, acceleration request
     {0x244, 0, 8, .check_relay = true},   // radar heartbeat seen with 0x242, not in the DBC
     {0x246, 0, 8, .check_relay = true},   // RADAR_HSC2_FrP02
+    {0x16c, 0, 8, .check_relay = false},  // stock power request; the silenced bus still repeats the last coast frame
     {0x734, 0, 8, .check_relay = false},  // radar tester present, keeps the UDS silence
   };
 

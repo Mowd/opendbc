@@ -8,7 +8,8 @@ from opendbc.car.structs import CarControl
 from opendbc.car.mg.carcontroller import EPS_RELEASED, CarController
 from opendbc.car.mg.carstate import CarState
 from opendbc.car.mg.interface import CarInterface
-from opendbc.car.mg.mgcan import create_acc_command, create_radar_hud, mg_checksum
+from opendbc.car.mg.mgcan import (create_acc_command, create_acc_power_request, create_radar_hud, mg_checksum,
+                                  power_candidate_from_accel)
 from opendbc.car.mg.values import CAR, DBC, MgSafetyFlags
 
 
@@ -232,3 +233,53 @@ class TestOpenpilotLongCan(unittest.TestCase):
     self.assertEqual(launched["ACCSdslReq_RadarHSC2"], 0)
     self.assertAlmostEqual(launched["ACCAccReqValHSC2"], 0.4, places=2)
     self.assertEqual(acc[3], 0xCF)
+
+  def test_power_request_matches_stock_coast_and_checksum(self):
+    # Route 164 froze on this coast frame. Counter 0, candidate 160, checksum included.
+    self.assertEqual(create_acc_power_request(0, None)[1], bytes.fromhex("06a03960ffffffff"))
+    # Even torque bytes use the alternate checksum. Route 140 frame f69e7952.
+    self.assertEqual(create_acc_power_request(15, 158)[1], bytes.fromhex("f69e7952ffffffff"))
+    # High torque uses flag 7 and byte 2 0x78. Candidate 260 is byte 1 = 4.
+    high = create_acc_power_request(1, 260)[1]
+    self.assertEqual(high[0] & 0x0F, 7)
+    self.assertEqual(high[1], 4)
+    self.assertEqual(high[2], 0x78)
+    self.assertEqual(high[4:], bytes.fromhex("ffffffff"))
+
+  def test_power_candidate_follows_stock_request_medians(self):
+    self.assertIsNone(power_candidate_from_accel(-0.5))
+    self.assertEqual(power_candidate_from_accel(0.0), 174)
+    self.assertEqual(power_candidate_from_accel(0.5), 218)
+    self.assertEqual(power_candidate_from_accel(1.5), 308)
+    self.assertEqual(power_candidate_from_accel(2.0), 327)
+
+  def test_controller_ramps_power_request_only_while_accelerating(self):
+    cp = SimpleNamespace(carFingerprint=CAR.MG_HS, openpilotLongitudinalControl=True)
+    cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=cp)
+    cs = SimpleNamespace(
+      out=SimpleNamespace(vEgoRaw=10.0, steeringTorque=0.0, steeringTorqueEps=0.0, brakePressed=False,
+                          standstill=False, vCruise=40.0),
+      eps_ctrl_sts=EPS_RELEASED,
+      lka_sys_status=1,
+      fvcm_hud_raw=None,
+      fvcm_hud_updated_nanos=0,
+      fvcm_hud_raws=None,
+      cruise_buttons_msg=None,
+      stock_distance_level=0,
+    )
+    accel = CarControl(enabled=True, longActive=True)
+    accel.actuators.accel = 0.5
+    accel = accel.as_reader()
+    last = None
+    for _ in range(30):
+      _, sends = cc.update(accel, cs, 0)
+      last = next(dat for addr, dat, _ in sends if addr == 0x16C)
+    self.assertEqual(last[2], 0x79)
+    self.assertGreaterEqual(last[1], 174)
+
+    brake = CarControl(enabled=True, longActive=True)
+    brake.actuators.accel = -1.0
+    _, sends = cc.update(brake.as_reader(), cs, 0)
+    coast = next(dat for addr, dat, _ in sends if addr == 0x16C)
+    self.assertEqual(coast[1], 0xA0)
+    self.assertEqual(coast[2], 0x39)

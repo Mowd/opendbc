@@ -346,6 +346,8 @@ typedef struct {
   bool mg_brake_pressure;
   bool mg_phev;
   uint32_t mg_hud_tx_ts;
+  uint16_t mg_power_candidate_prev;
+  bool mg_power_candidate_valid;
 } SafetyState;
 
 typedef struct {

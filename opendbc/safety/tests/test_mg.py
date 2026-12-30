@@ -349,7 +349,7 @@ class TestMGHSICESafety(TestMGNonEVSafety):
 class TestMGLongSafety(TestMGNonEVSafety):
   # Experimental openpilot longitudinal on the MG HS PHEV. Lateral rules stay the same.
   SAFETY_PARAM = MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV | MgSafetyFlags.LONG
-  TX_MSGS = [[0x1fd, 0], [0x1e1, 0], [0x167, 0], [0x242, 0], [0x244, 0], [0x246, 0], [0x734, 0]]
+  TX_MSGS = [[0x1fd, 0], [0x1e1, 0], [0x167, 0], [0x242, 0], [0x244, 0], [0x246, 0], [0x16c, 0], [0x734, 0]]
   RELAY_MALFUNCTION_ADDRS = {0: (0x1fd, 0x242, 0x244, 0x246)}
   FWD_BLACKLISTED_ADDRS = {2: [0x1fd, 0x167, 0x242, 0x244, 0x246]}
 
@@ -455,6 +455,34 @@ class TestMGLongSafety(TestMGNonEVSafety):
     hud[7] = 0x00
     self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x246, 0, bytes(hud))))
 
+  def _power_msg(self, counter, candidate):
+    if candidate is None:
+      flag, byte1, byte2 = 6, 0xA0, 0x39
+    elif candidate >= 256:
+      flag, byte1, byte2 = 7, candidate - 256, 0x78
+    else:
+      flag, byte1, byte2 = 6, candidate, 0x79
+    checksum = (-(counter + byte1)) & 0xFF
+    if byte2 in (0x78, 0x79) and (byte1 & 1) == 0:
+      checksum = (checksum - 1) & 0xFF
+    dat = bytes([(counter << 4) | flag, byte1, byte2, checksum, 0xFF, 0xFF, 0xFF, 0xFF])
+    return libsafety_py.make_CANPacket(0x16C, 0, dat)
+
+  def test_power_request_limits(self):
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self._power_msg(0, None)))
+    self.assertFalse(self._tx(self._power_msg(1, 174)))
+
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._power_msg(2, 163)))
+    self.assertTrue(self._tx(self._power_msg(3, 166)))
+    self.assertFalse(self._tx(self._power_msg(4, 200)))
+    self.assertFalse(self._tx(self._power_msg(5, 328)))
+
+    bad = bytearray(bytes(self._power_msg(6, None)[0].data)[:8])
+    bad[3] ^= 0xFF
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x16C, 0, bytes(bad))))
+
   def test_tester_present_only(self):
     self.assertTrue(self._tx(libsafety_py.make_CANPacket(0x734, 0, bytes.fromhex("023e800000000000"))))
     self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x734, 0, bytes.fromhex("0328030100000000"))))
@@ -463,6 +491,7 @@ class TestMGLongSafety(TestMGNonEVSafety):
     self.safety.set_safety_hooks(self.SAFETY_MODEL, MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV)
     self.safety.init_tests()
     self.assertFalse(self._tx(self._acc_cmd_msg(0.0, request=False)))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x16C, 0, bytes.fromhex("06a03960ffffffff"))))
 
 
 class TestMGLongDefaultsBlockTx(TestMGNonEVSafety):

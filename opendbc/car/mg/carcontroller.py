@@ -5,8 +5,9 @@ from opendbc.car import Bus, make_tester_present_msg
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.mg.mgcan import (create_acc_command, create_cruise_buttons, create_lka_steering, create_lkas_hud,
-                                  create_radar_heartbeat, create_radar_hud)
+from opendbc.car.mg.mgcan import (POWER_COAST, create_acc_command, create_acc_power_request, create_cruise_buttons,
+                                  create_lka_steering, create_lkas_hud, create_radar_heartbeat, create_radar_hud,
+                                  power_candidate_from_accel, step_power_candidate)
 from opendbc.car.mg.speed_buttons import SpeedButtons
 from opendbc.car.mg.values import CAR, CarControllerParams, NON_EV_CAR
 
@@ -65,6 +66,8 @@ class CarController(CarControllerBase):
     self.last_accel_request = 0.0
     self.acc_hold_last = False
     self.acc_go_frames = 0
+    self.acc_power_counter = 0
+    self.acc_power_candidate = POWER_COAST
 
   def eps_request_ok(self, CS, lat_active: bool) -> bool:
     """Every steering frame: False while the request is dropped for the EPS to release (see EPS_LOCKOUT)."""
@@ -160,6 +163,20 @@ class CarController(CarControllerBase):
     if self.CP.carFingerprint == CAR.MG_HS and getattr(self.CP, "openpilotLongitudinalControl", False):
       if self.frame % 10 == 0:
         can_sends.append(make_tester_present_msg(0x734, 0, suppress_response=True))
+      # 0x16C is the stock power request, 100 Hz. After the radar is silenced the
+      # bus keeps one frozen coast frame, and route 164 did not accelerate on 0x242 alone.
+      # Stay in coast while stopped unless the planner is already asking to move.
+      power_target = None
+      if CC.longActive and (not CS.out.standstill or actuators.accel > 0.0):
+        power_target = power_candidate_from_accel(float(actuators.accel))
+      if power_target is None:
+        self.acc_power_candidate = POWER_COAST
+        power_candidate = None
+      else:
+        self.acc_power_candidate = step_power_candidate(self.acc_power_candidate, power_target)
+        power_candidate = self.acc_power_candidate
+      can_sends.append(create_acc_power_request(self.acc_power_counter, power_candidate))
+      self.acc_power_counter = (self.acc_power_counter + 1) % 16
       if self.frame % 2 == 0:
         long_active = CC.longActive
         # Hold only while stopped and longitudinal control is still asking to stay stopped.
