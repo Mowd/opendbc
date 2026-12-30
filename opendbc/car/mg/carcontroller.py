@@ -170,7 +170,11 @@ class CarController(CarControllerBase):
       # for 50 ms. Stay in coast while stopped unless the planner is already asking to move.
       stock_power_nanos = getattr(CS, "stock_power_nanos", 0)
       stock_power_alive = stock_power_nanos != 0 and (now_nanos - stock_power_nanos) < 50_000_000
-      stock_power_absent = stock_power_nanos != 0 and not stock_power_alive
+      # Startup can stop 0x16C before card starts reading CAN. In that case the
+      # control loop never records a receive time, and a zero timestamp must not
+      # keep the power request blocked. A frame that returns later is alive again.
+      stock_power_cleared = getattr(CS, "stock_power_cleared", False) and stock_power_nanos == 0
+      stock_power_absent = stock_power_cleared or (stock_power_nanos != 0 and not stock_power_alive)
       # Route 166: radar UDS blocked card for about 50 ms, so the first control
       # update still held the pre-silence 0x16C time and sent one frame. The next
       # update saw the stock frame again. Require the absence to survive one update.

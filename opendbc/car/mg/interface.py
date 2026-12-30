@@ -1,4 +1,7 @@
+import time
+
 from opendbc.car import get_safety_config, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.carlog import carlog
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.interfaces import CarInterfaceBase
@@ -8,11 +11,108 @@ from opendbc.car.mg.values import CAR, NON_EV_CAR, MgFlags, MgSafetyFlags
 
 # Front radar diagnostic request. HS fingerprint response is 0x73C. Bus 0 is the ADAS CAN at the harness.
 RADAR_ADDR = 0x734
+RADAR_FRAME = 0x242
+POWER_FRAME = 0x16C
+# Hyundai and the shared disable helper use normal messages only. Honda Bosch also
+# disables network management. Route 167 stopped 0x242 after 0x28 83 01, while
+# 0x16C kept repeating the coast frame.
+SILENCE_NORMAL = b"\x28\x83\x01"
+SILENCE_NORMAL_AND_NM = b"\x28\x83\x03"
+OBSERVE_S = 0.25
+RESET_WAIT_S = 2.0
+
+
+def count_bus0_frames(can_recv, duration: float) -> dict[int, int]:
+  counts = {RADAR_FRAME: 0, POWER_FRAME: 0}
+  deadline = time.monotonic() + duration
+  while time.monotonic() < deadline:
+    packets = can_recv(wait_for_one=True)
+    if not packets:
+      time.sleep(0.005)
+      continue
+    for packet in packets:
+      for msg in packet:
+        if msg.src == 0 and msg.address in counts:
+          counts[msg.address] += 1
+  return counts
+
+
+def reset_radar(can_send) -> None:
+  # Single-frame ECU reset. The radar may answer, or it may reboot before the reply.
+  can_send([CanData(RADAR_ADDR, b"\x02\x11\x01\x00\x00\x00\x00\x00", 0)])
+
+
+def wait_for_radar(can_recv, timeout: float) -> bool:
+  deadline = time.monotonic() + timeout
+  while time.monotonic() < deadline:
+    packets = can_recv(wait_for_one=True)
+    if not packets:
+      time.sleep(0.005)
+      continue
+    for packet in packets:
+      for msg in packet:
+        if msg.src == 0 and msg.address == RADAR_FRAME:
+          return True
+  return False
+
+
+def silence_radar_for_longitudinal(can_recv, can_send, communication_control=None,
+                                   observe_s: float = OBSERVE_S, reset_wait_s: float = RESET_WAIT_S) -> dict[int, int]:
+  """Silence the MG HS radar, then keep going until 0x16C stops or the radar-side steps are exhausted.
+
+  openpilot may transmit 0x16C only after the stock frame is absent. A remaining stock
+  frame is logged and left alone: a second transmitter drove bus 0 off on route 165.
+  """
+  if communication_control is not None:
+    if not disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=communication_control):
+      carlog.error("MG HS radar disable failed; not starting openpilot longitudinal")
+      raise RuntimeError("MG HS radar UDS disable failed")
+    return count_bus0_frames(can_recv, observe_s)
+
+  if not disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=SILENCE_NORMAL):
+    carlog.error("MG HS radar disable failed; not starting openpilot longitudinal")
+    raise RuntimeError("MG HS radar UDS disable failed")
+
+  counts = count_bus0_frames(can_recv, observe_s)
+  carlog.error(f"MG HS after 0x28 83 01: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
+  if counts[RADAR_FRAME] > 0:
+    carlog.error("MG HS radar 0x242 still present after silence; not starting openpilot longitudinal")
+    raise RuntimeError("MG HS radar 0x242 still present")
+
+  if counts[POWER_FRAME] > 0:
+    carlog.error("MG HS 0x16C still present; trying communication type 0x03")
+    disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=SILENCE_NORMAL_AND_NM)
+    counts = count_bus0_frames(can_recv, observe_s)
+    carlog.error(f"MG HS after 0x28 83 03: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
+    if counts[RADAR_FRAME] > 0:
+      carlog.error("MG HS radar 0x242 returned after 0x28 83 03; not starting openpilot longitudinal")
+      raise RuntimeError("MG HS radar 0x242 still present")
+
+  if counts[POWER_FRAME] > 0:
+    carlog.error("MG HS 0x16C still present; resetting radar 0x734 and silencing again")
+    reset_radar(can_send)
+    radar_back = wait_for_radar(can_recv, reset_wait_s)
+    carlog.error(f"MG HS radar 0x242 after reset: {'returned' if radar_back else 'absent'}")
+    disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=SILENCE_NORMAL_AND_NM)
+    counts = count_bus0_frames(can_recv, observe_s)
+    carlog.error(f"MG HS after radar reset: 0x242 {counts[RADAR_FRAME]} 0x16C {counts[POWER_FRAME]}")
+    if counts[RADAR_FRAME] > 0:
+      carlog.error("MG HS radar 0x242 still present after reset; not starting openpilot longitudinal")
+      raise RuntimeError("MG HS radar 0x242 still present")
+
+  if counts[POWER_FRAME] > 0:
+    carlog.error("MG HS stock 0x16C still present; openpilot will not transmit 0x16C")
+  else:
+    carlog.error("MG HS stock 0x16C stopped; openpilot can send the power request")
+  return counts
 
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
+  # init() is static and runs before the control loop. The controller reads this
+  # through CarState, because a stopped 0x16C will not appear in later updates.
+  power_frame_cleared = False
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
@@ -46,19 +146,17 @@ class CarInterface(CarInterfaceBase):
 
   @staticmethod
   def init(CP, can_recv, can_send, communication_control=None):
+    CarInterface.power_frame_cleared = False
     if CP.carFingerprint == CAR.MG_HS and CP.openpilotLongitudinalControl:
-      # Same communication-control payload as Honda Bosch / Hyundai. Not yet confirmed on this radar.
       # WARNING: this disables stock AEB.
-      if communication_control is None:
-        communication_control = b"\x28\x83\x01"
-      if not disable_ecu(can_recv, can_send, bus=0, addr=RADAR_ADDR, com_cont_req=communication_control):
-        carlog.error("MG HS radar disable failed; not starting openpilot longitudinal")
-        raise RuntimeError("MG HS radar UDS disable failed")
+      counts = silence_radar_for_longitudinal(can_recv, can_send, communication_control)
+      CarInterface.power_frame_cleared = counts[POWER_FRAME] == 0
 
   def update(self, can_packets):
     # 0x16C is not in the MG DBC. Route 165 kept receiving the stock frame on bus 0
     # after radar silence, and transmitting another 0x16C drove the bus off.
     if self.CP.carFingerprint == CAR.MG_HS and self.CP.openpilotLongitudinalControl:
+      self.CS.stock_power_cleared = CarInterface.power_frame_cleared
       for nanos, frames in can_packets:
         for address, _dat, src in frames:
           if address == 0x16C and src == 0:

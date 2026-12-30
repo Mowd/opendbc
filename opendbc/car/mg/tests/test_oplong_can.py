@@ -1,13 +1,15 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from opendbc.can.packer import CANPacker
 from opendbc.can.parser import CANParser
 from opendbc.car import Bus
+from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import CarControl
 from opendbc.car.mg.carcontroller import EPS_RELEASED, CarController
 from opendbc.car.mg.carstate import CarState
-from opendbc.car.mg.interface import CarInterface
+from opendbc.car.mg.interface import CarInterface, silence_radar_for_longitudinal
 from opendbc.car.mg.mgcan import (create_acc_command, create_acc_power_request, create_radar_hud, mg_checksum,
                                   power_candidate_from_accel)
 from opendbc.car.mg.values import CAR, DBC, MgSafetyFlags
@@ -303,3 +305,131 @@ class TestOpenpilotLongCan(unittest.TestCase):
     self.assertEqual(ci.CS.stock_power_nanos, 5_000_000)
     ci.update([(6_000_000, [(0x16C, coast, 128)])])
     self.assertEqual(ci.CS.stock_power_nanos, 5_000_000)
+
+  def test_controller_sends_power_request_when_startup_already_cleared_frame(self):
+    cp = SimpleNamespace(carFingerprint=CAR.MG_HS, openpilotLongitudinalControl=True)
+    cc = CarController(dbc_names={Bus.pt: "mg_hs_generated"}, CP=cp)
+    cs = SimpleNamespace(
+      out=SimpleNamespace(vEgoRaw=10.0, steeringTorque=0.0, steeringTorqueEps=0.0, brakePressed=False,
+                          standstill=False, vCruise=40.0),
+      eps_ctrl_sts=EPS_RELEASED,
+      lka_sys_status=1,
+      fvcm_hud_raw=None,
+      fvcm_hud_updated_nanos=0,
+      fvcm_hud_raws=None,
+      cruise_buttons_msg=None,
+      stock_distance_level=0,
+      stock_power_nanos=0,
+      stock_power_cleared=True,
+    )
+    accel = CarControl(enabled=True, longActive=True)
+    accel.actuators.accel = 0.5
+    accel = accel.as_reader()
+    _, sends = cc.update(accel, cs, 2_000_000_000)
+    self.assertFalse(any(addr == 0x16C for addr, _, _ in sends))
+    _, sends = cc.update(accel, cs, 2_010_000_000)
+    self.assertTrue(any(addr == 0x16C for addr, _, _ in sends))
+
+    # A stock frame that returns after startup must stop the replacement again.
+    cs.stock_power_nanos = 2_020_000_000
+    _, sends = cc.update(accel, cs, 2_030_000_000)
+    self.assertFalse(any(addr == 0x16C for addr, _, _ in sends))
+
+  def test_silence_retries_until_stock_power_frame_stops(self):
+    coast = bytes.fromhex("06a03960ffffffff")
+    radar = bytes.fromhex("0000000000000000")
+    sent = []
+
+    class BusState:
+      def __init__(self):
+        self.power = True
+        self.radar = True
+        self.commands = []
+
+      def recv(self, wait_for_one=False):
+        frames = []
+        if self.radar:
+          frames.append(CanData(0x242, radar, 0))
+        if self.power:
+          frames.append(CanData(0x16C, coast, 0))
+        return [frames]
+
+      def send(self, msgs):
+        sent.extend(msgs)
+
+    state = BusState()
+
+    def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      state.commands.append(com_cont_req)
+      state.radar = False
+      # 0x28 83 01 stops the radar frames. 0x16C stops only after the reset step.
+      if com_cont_req == b"\x28\x83\x03" and any(msg.dat.startswith(b"\x02\x11\x01") for msg in sent):
+        state.power = False
+      return True
+
+    with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)
+
+    self.assertEqual(state.commands, [b"\x28\x83\x01", b"\x28\x83\x03", b"\x28\x83\x03"])
+    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
+    self.assertEqual(counts[0x242], 0)
+    self.assertEqual(counts[0x16C], 0)
+
+  def test_silence_stops_after_normal_command_when_power_frame_is_gone(self):
+    class BusState:
+      def recv(self, wait_for_one=False):
+        return [[]]
+
+      def send(self, msgs):
+        raise AssertionError("reset should not run when 0x16C already stopped")
+
+    bus = BusState()
+    commands = []
+
+    def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      commands.append(com_cont_req)
+      return True
+
+    with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
+      counts = silence_radar_for_longitudinal(bus.recv, bus.send, observe_s=0.02, reset_wait_s=0.02)
+
+    self.assertEqual(commands, [b"\x28\x83\x01"])
+    self.assertEqual(counts[0x16C], 0)
+
+  def test_silence_keeps_going_when_stock_power_frame_never_stops(self):
+    coast = bytes.fromhex("06a03960ffffffff")
+
+    class BusState:
+      def recv(self, wait_for_one=False):
+        return [[CanData(0x16C, coast, 0)]]
+
+      def send(self, msgs):
+        return None
+
+    state = BusState()
+
+    def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      return True
+
+    with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
+      counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)
+
+    self.assertGreater(counts[0x16C], 0)
+    self.assertEqual(counts[0x242], 0)
+
+  def test_silence_fails_when_radar_frames_remain(self):
+    class BusState:
+      def recv(self, wait_for_one=False):
+        return [[CanData(0x242, b"\x00" * 8, 0)]]
+
+      def send(self, msgs):
+        return None
+
+    state = BusState()
+
+    def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      return True
+
+    with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
+      with self.assertRaises(RuntimeError):
+        silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02, reset_wait_s=0.02)

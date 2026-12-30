@@ -49,6 +49,8 @@ class CarState(CarStateBase):
     self.stock_distance_level = 0
     # Bus-0 0x16C receive time. 0 means the stock power frame has not been seen.
     self.stock_power_nanos = 0
+    # Set when startup silence saw 0x16C stop before the control loop began.
+    self.stock_power_cleared = False
     self.fvcm_hud_raw = None
     self.fvcm_hud_updated_nanos = 0
     self.fvcm_hud_raws: list[tuple[bytes, int]] = []
