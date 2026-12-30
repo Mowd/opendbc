@@ -68,6 +68,7 @@ class CarController(CarControllerBase):
     self.acc_go_frames = 0
     self.acc_power_counter = 0
     self.acc_power_candidate = POWER_COAST
+    self.stock_power_absent_prev = False
 
   def eps_request_ok(self, CS, lat_active: bool) -> bool:
     """Every steering frame: False while the request is dropped for the EPS to release (see EPS_LOCKOUT)."""
@@ -169,7 +170,11 @@ class CarController(CarControllerBase):
       # for 50 ms. Stay in coast while stopped unless the planner is already asking to move.
       stock_power_nanos = getattr(CS, "stock_power_nanos", 0)
       stock_power_alive = stock_power_nanos != 0 and (now_nanos - stock_power_nanos) < 50_000_000
-      if stock_power_nanos != 0 and not stock_power_alive:
+      stock_power_absent = stock_power_nanos != 0 and not stock_power_alive
+      # Route 166: radar UDS blocked card for about 50 ms, so the first control
+      # update still held the pre-silence 0x16C time and sent one frame. The next
+      # update saw the stock frame again. Require the absence to survive one update.
+      if stock_power_absent and self.stock_power_absent_prev:
         power_target = None
         if CC.longActive and (not CS.out.standstill or actuators.accel > 0.0):
           power_target = power_candidate_from_accel(float(actuators.accel))
@@ -181,6 +186,7 @@ class CarController(CarControllerBase):
           power_candidate = self.acc_power_candidate
         can_sends.append(create_acc_power_request(self.acc_power_counter, power_candidate))
         self.acc_power_counter = (self.acc_power_counter + 1) % 16
+      self.stock_power_absent_prev = stock_power_absent
       if self.frame % 2 == 0:
         long_active = CC.longActive
         # Hold only while stopped and longitudinal control is still asking to stay stopped.

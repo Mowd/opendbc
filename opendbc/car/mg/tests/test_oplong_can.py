@@ -275,9 +275,14 @@ class TestOpenpilotLongCan(unittest.TestCase):
     _, sends = cc.update(accel, cs, 1_010_000_000)
     self.assertFalse(any(addr == 0x16C for addr, _, _ in sends))
 
+    # Route 166: one control update after radar silence still used the old receive
+    # time. A single stale sample must not transmit.
+    _, sends = cc.update(accel, cs, 1_100_000_000)
+    self.assertFalse(any(addr == 0x16C for addr, _, _ in sends))
+
     last = None
     for i in range(30):
-      now = 1_100_000_000 + i * 10_000_000
+      now = 1_110_000_000 + i * 10_000_000
       _, sends = cc.update(accel, cs, now)
       last = next(dat for addr, dat, _ in sends if addr == 0x16C)
     self.assertEqual(last[2], 0x79)
@@ -285,7 +290,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
 
     brake = CarControl(enabled=True, longActive=True)
     brake.actuators.accel = -1.0
-    _, sends = cc.update(brake.as_reader(), cs, 1_400_000_000)
+    _, sends = cc.update(brake.as_reader(), cs, 1_410_000_000)
     coast = next(dat for addr, dat, _ in sends if addr == 0x16C)
     self.assertEqual(coast[1], 0xA0)
     self.assertEqual(coast[2], 0x39)
