@@ -7,8 +7,9 @@ from opendbc.car import Bus
 from opendbc.car.structs import CarControl
 from opendbc.car.mg.carcontroller import EPS_RELEASED, CarController
 from opendbc.car.mg.carstate import CarState
+from opendbc.car.mg.interface import CarInterface
 from opendbc.car.mg.mgcan import create_acc_command, create_radar_hud, mg_checksum
-from opendbc.car.mg.values import CAR, DBC
+from opendbc.car.mg.values import CAR, DBC, MgSafetyFlags
 
 
 def parsers(openpilot_long: bool):
@@ -18,6 +19,34 @@ def parsers(openpilot_long: bool):
 
 
 class TestOpenpilotLongCan(unittest.TestCase):
+  def test_hs_phev_follows_experimental_toggle(self):
+    for alpha in (False, True):
+      with self.subTest(alpha=alpha):
+        cp = CarInterface.get_params(CAR.MG_HS, {0: {0xAF: 8}}, [], alpha, False, False)
+        self.assertTrue(cp.alphaLongitudinalAvailable)
+        self.assertEqual(cp.openpilotLongitudinalControl, alpha)
+        self.assertEqual(cp.pcmCruise, not alpha)
+        self.assertEqual(bool(cp.safetyConfigs[0].safetyParam & MgSafetyFlags.LONG), alpha)
+
+  def test_report_last_encoded_accel_between_transmissions(self):
+    cp = CarInterface.get_params(CAR.MG_HS, {0: {0xAF: 8}}, [], True, False, False)
+    ci = CarInterface(cp)
+    ci.CS.out = ci.CS.update(ci.can_parsers)
+    parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP00", 50)], 0)
+    # Standstill hold, interleaved ticks, rounding, saturation, then inactive.
+    cases = [(-0.1, -2.0), (0.6, -2.0), (0.403, 0.405), (0.1, 0.405), (2.2, 2.0), (0., 2.0), (0.2, 0.)]
+    for frame, (requested, expected) in enumerate(cases):
+      cc = CarControl(enabled=frame < 6, longActive=frame < 6)
+      cc.actuators.accel = requested
+      output, sends = ci.apply(cc.as_reader(), frame * 10_000_000)
+      acc = [msg for msg in sends if msg[0] == 0x242]
+      self.assertEqual(len(acc), int(frame % 2 == 0))
+      if acc:
+        parser.update([(frame * 10_000_000, acc)])
+      self.assertAlmostEqual(output.accel, expected, places=5)
+      self.assertAlmostEqual(output.accel, parser.vl["RADAR_HSC2_FrP00"]["ACCAccReqValHSC2"], places=5)
+      self.assertAlmostEqual(cc.actuators.accel, requested, places=5)
+
   def test_silenced_radar_messages_are_not_required(self):
     state, can_parsers = parsers(True)
     state.update(can_parsers)

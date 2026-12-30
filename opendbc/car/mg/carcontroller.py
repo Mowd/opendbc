@@ -62,6 +62,7 @@ class CarController(CarControllerBase):
     self.eps_stuck_frames = 0
     self.last_fvcm_hud_sent_nanos = 0
     self.radar_heartbeat_counter = 0
+    self.last_accel_request = 0.0
     self.acc_hold_last = False
     self.acc_go_frames = 0
 
@@ -190,7 +191,11 @@ class CarController(CarControllerBase):
           accel = 0.0
           acc_state = 1  # Stand By
           standstill = False
-        can_sends.append(create_acc_command(self.packer, accel, acc_state, long_active, standstill, go_req))
+        command = create_acc_command(self.packer, accel, acc_state, long_active, standstill, go_req)
+        can_sends.append(command)
+        # carOutput reports the most recent encoded request. It is not a vehicle acknowledgement.
+        raw = int.from_bytes(command[1][:2], "big") & 0x7FF
+        self.last_accel_request = (raw - 1444) * 0.005
         # vCruise is already km/h. cruiseState.speed stayed 0 on route 152, so the cluster showed no set speed.
         set_kph = CS.out.vCruise if 0.0 < CS.out.vCruise < 255.0 else 0.0
         can_sends.append(create_radar_hud(self.packer, CC.enabled, set_kph))
@@ -242,6 +247,8 @@ class CarController(CarControllerBase):
               can_sends.append(create_cruise_buttons(self.packer, CS.cruise_buttons_msg, (counter + 1) % 4, speed_button))
 
     new_actuators = actuators.as_builder()
+    if self.CP.carFingerprint == CAR.MG_HS and getattr(self.CP, "openpilotLongitudinalControl", False):
+      new_actuators.accel = self.last_accel_request
     new_actuators.torque = self.apply_torque_last / self.steer_max
     new_actuators.torqueOutputCan = self.apply_torque_last
 
