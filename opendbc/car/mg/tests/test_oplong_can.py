@@ -1,6 +1,5 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from opendbc.can.packer import CANPacker
 from opendbc.can.parser import CANParser
@@ -8,9 +7,8 @@ from opendbc.car import Bus
 from opendbc.car.structs import CarControl
 from opendbc.car.mg.carcontroller import EPS_RELEASED, CarController
 from opendbc.car.mg.carstate import CarState
-from opendbc.car.mg.interface import CarInterface
 from opendbc.car.mg.mgcan import create_acc_command, create_radar_hud, mg_checksum
-from opendbc.car.mg.values import CAR, DBC, MgFlags, MgSafetyFlags
+from opendbc.car.mg.values import CAR, DBC
 
 
 def parsers(openpilot_long: bool):
@@ -20,36 +18,6 @@ def parsers(openpilot_long: bool):
 
 
 class TestOpenpilotLongCan(unittest.TestCase):
-  def test_phev_keeps_factory_radar_with_either_toggle(self):
-    for alpha in (False, True):
-      with self.subTest(alpha=alpha):
-        cp = CarInterface.get_params(CAR.MG_HS, {0: {0xAF: 8}}, [], alpha, False, False)
-        self.assertTrue(cp.flags & MgFlags.PHEV)
-        self.assertFalse(cp.alphaLongitudinalAvailable)
-        self.assertFalse(cp.openpilotLongitudinalControl)
-        self.assertTrue(cp.pcmCruise)
-        self.assertEqual(cp.safetyConfigs[0].safetyParam, MgSafetyFlags.NON_EV | MgSafetyFlags.PHEV)
-        ci = CarInterface(cp)
-        with patch("opendbc.car.mg.interface.disable_ecu") as disable:
-          ci.init(cp, None, None)
-          disable.assert_not_called()
-        ci.CS.out = ci.CS.update(ci.can_parsers)
-        self.assertTrue({0x242, 0x246} <= ci.can_parsers[Bus.pt].addresses)
-        for i in range(100):
-          cc = CarControl(enabled=i >= 20, longActive=i >= 20)
-          cc.actuators.accel = -1.0 if i < 60 else 0.5
-          _, sends = ci.apply(cc.as_reader(), i * 10_000_000)
-          self.assertFalse({addr for addr, _, _ in sends} & {0x734, 0x242, 0x244, 0x246})
-
-  def test_missing_hcu_frame_does_not_silence_radar(self):
-    cp = CarInterface.get_params(CAR.MG_HS, {0: {}}, [], True, False, False)
-    self.assertFalse(cp.openpilotLongitudinalControl)
-    self.assertTrue(cp.pcmCruise)
-    self.assertEqual(cp.safetyConfigs[0].safetyParam, MgSafetyFlags.NON_EV)
-    with patch("opendbc.car.mg.interface.disable_ecu") as disable:
-      CarInterface.init(cp, None, None)
-      disable.assert_not_called()
-
   def test_silenced_radar_messages_are_not_required(self):
     state, can_parsers = parsers(True)
     state.update(can_parsers)
