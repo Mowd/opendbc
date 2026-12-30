@@ -88,7 +88,7 @@ def create_acc_command(packer, accel, acc_state, long_active, standstill, go_req
   return addr, bytes(dat), bus
 
 
-def create_radar_hud(packer, enabled, set_speed_kph):
+def create_radar_hud(packer, enabled, set_speed_kph, stock_distance_level=0):
   # RADAR_HSC2_FrP02 (0x246). Route 140 byte 7 was 0xFF on every frame; the DBC names no checksum.
   # AEB is reported off: silencing the radar removes stock AEB.
   values = {
@@ -97,7 +97,7 @@ def create_radar_hud(packer, enabled, set_speed_kph):
     "AEBMsgReqHSC2": 5,  # AEB is switched off
     "ACCMsgReqHSC2": 3 if enabled else 0,
     "ACCDetObjDistLvl_RadarHSC2": 0,
-    "ACCDrvrSeldTrgtDistLvl_RadarHSC2": 0,
+    "ACCDrvrSeldTrgtDistLvl_RadarHSC2": stock_distance_level,
     "ACCSysCanclReq_RadarHSC2": 0,
     "RdrCalPrgsReqHSC2": 0,
     "ACCGoNotfr_RadarHSC2": 0,

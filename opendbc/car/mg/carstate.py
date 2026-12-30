@@ -46,6 +46,7 @@ class CarState(CarStateBase):
     self.lka_sys_status = 0
     self.eps_ctrl_sts = 0
     self.acc_state = 0
+    self.stock_distance_level = 0
     self.fvcm_hud_raw = None
     self.fvcm_hud_updated_nanos = 0
     self.fvcm_hud_raws: list[tuple[bytes, int]] = []
@@ -101,10 +102,13 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"] == 3
       self.eps_ctrl_sts = int(cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"])
 
-    # Cruise state. With openpilot longitudinal the radar is silent, and our own
-    # 0x242/0x246 are transmit echoes the parser ignores. Reading those messages
-    # would make them required and raise a CAN error once they time out.
+    # Cruise state. Preserve only the driver's last factory gap selection across radar handover.
+    # Bus 0 excludes our TX echoes. A missing frame is not a new selection.
     if non_ev and self.CP.openpilotLongitudinalControl:
+      levels = cp.vl_all["RADAR_HSC2_FrP02"]["ACCDrvrSeldTrgtDistLvl_RadarHSC2"]
+      for (data, _), level in zip(cp.message_states[0x246].raws, levels, strict=True):
+        if len(data) == 8 and 0 <= level <= 5:  # 0 = no gap set, 6 and 7 reserved
+          self.stock_distance_level = int(level)
       acc_state = 0
       self.acc_state = 0
     else:
@@ -234,7 +238,9 @@ class CarState(CarStateBase):
   def get_can_parsers(CP):
     # the stock camera's HUD frame is read for faults and to replace the HUD; the steering frame is only for the LKA lamp
     cam_messages = [("FVCM_HSC2_FrP02", 0), ("FVCM_HSC2_FrP03", float('nan'))] if CP.carFingerprint in NON_EV_CAR else []
+    # Only listen for the original HUD before handover. It must never become a required message.
+    pt_messages = [("RADAR_HSC2_FrP02", float('nan'))] if CP.carFingerprint in NON_EV_CAR and CP.openpilotLongitudinalControl else []
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, 2),
     }

@@ -52,7 +52,60 @@ class TestOpenpilotLongCan(unittest.TestCase):
     state.update(can_parsers)
     addresses = can_parsers[Bus.pt].addresses | can_parsers[Bus.cam].addresses
     self.assertNotIn(0x242, addresses)
-    self.assertNotIn(0x246, addresses)
+    self.assertTrue(can_parsers[Bus.pt].message_states[0x246].ignore_alive)
+    self.assertNotIn(0x246, can_parsers[Bus.cam].addresses)
+
+  def test_factory_distance_selection_survives_handover(self):
+    state, can_parsers = parsers(True)
+    parser = can_parsers[Bus.pt]
+    packer = CANPacker(DBC[CAR.MG_HS][Bus.pt])
+    signal = "ACCDrvrSeldTrgtDistLvl_RadarHSC2"
+
+    def hud(level, src=0):
+      return packer.make_can_msg("RADAR_HSC2_FrP02", src, {signal: level})
+
+    def update(ts, frames, expected):
+      parser.update([(ts, frames)])
+      state.update(can_parsers)
+      self.assertEqual(state.stock_distance_level, expected)
+
+    update(1, [], 0)
+    update(2, [hud(3), hud(1, 128), hud(2, 192), hud(5, 2)], 3)
+    update(3, [hud(1), hud(2), hud(7), (0x246, bytes(3), 0)], 2)
+    update(10_000_000_000, [], 2)
+    update(10_010_000_000, [hud(5), hud(6)], 5)
+    update(10_020_000_000, [hud(0)], 0)
+    self.assertEqual(parsers(True)[0].stock_distance_level, 0)
+
+  def test_controller_uses_factory_selection_not_personality(self):
+    cp = CarInterface.get_params(CAR.MG_HS, {0: {0xAF: 8}}, [], True, False, False)
+    ci = CarInterface(cp)
+    packer = CANPacker(DBC[CAR.MG_HS][Bus.pt])
+    signal = "ACCDrvrSeldTrgtDistLvl_RadarHSC2"
+    factory = packer.make_can_msg("RADAR_HSC2_FrP02", 0, {signal: 3, "ACCDetObjDistLvl_RadarHSC2": 2})
+    ci.can_parsers[Bus.pt].update([(1, [factory])])
+    ci.CS.out = ci.CS.update(ci.can_parsers)
+    control = CarControl(enabled=True, longActive=True)
+    control.hudControl.leadDistanceBars = 2
+    _, sends = ci.apply(control.as_reader(), 2)
+    hud = next(msg for msg in sends if msg[0] == 0x246)
+    self.assertEqual(hud, create_radar_hud(packer, True, 0., 3))
+
+  def test_radar_hud_only_changes_selected_distance_bits(self):
+    packer = CANPacker(DBC[CAR.MG_HS][Bus.pt])
+    parser = CANParser(DBC[CAR.MG_HS][Bus.pt], [("RADAR_HSC2_FrP02", 50)], 0)
+    for enabled in (False, True):
+      for speed in (0., 40., 105.5):
+        _, original, _ = create_radar_hud(packer, enabled, speed)
+        for level in range(6):
+          msg = create_radar_hud(packer, enabled, speed, level)
+          self.assertEqual((msg[0], msg[2]), (0x246, 0))
+          expected = bytearray(original)
+          expected[3] = (expected[3] & ~0x38) | (level << 3)
+          self.assertEqual(msg[1], bytes(expected))
+          parser.update([(0, [msg])])
+          self.assertEqual(parser.vl[0x246]["ACCDrvrSeldTrgtDistLvl_RadarHSC2"], level)
+          self.assertEqual(parser.vl[0x246]["ACCDetObjDistLvl_RadarHSC2"], 0)
 
   def test_stock_longitudinal_still_reads_radar(self):
     state, can_parsers = parsers(False)
@@ -147,6 +200,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
       fvcm_hud_updated_nanos=0,
       fvcm_hud_raws=None,
       cruise_buttons_msg=None,
+      stock_distance_level=0,
     )
     parser = CANParser(DBC[CAR.MG_HS]["pt"], [("RADAR_HSC2_FrP00", 50)], 0)
 
