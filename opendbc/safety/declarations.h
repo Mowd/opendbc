@@ -346,6 +346,10 @@ typedef struct {
   bool mg_brake_pressure;
   bool mg_phev;
   uint32_t mg_hud_tx_ts;
+  uint16_t mg_power_candidate_prev;
+  bool mg_power_candidate_valid;
+  uint32_t mg_power_rx_ts;
+  bool mg_power_rx_seen;
 } SafetyState;
 
 typedef struct {
@@ -380,6 +384,9 @@ typedef struct {
   bool hyundai_canfd_lka_steer_msg_alt;
 
   bool mg_non_ev;
+  bool mg_longitudinal;
+  bool mg_set_button_prev;
+  bool mg_resume_button_prev;
 
   bool nissan_alt_eps;
 

@@ -46,6 +46,11 @@ class CarState(CarStateBase):
     self.lka_sys_status = 0
     self.eps_ctrl_sts = 0
     self.acc_state = 0
+    self.stock_distance_level = 0
+    # Bus-0 0x16C receive time. 0 means the stock power frame has not been seen.
+    self.stock_power_nanos = 0
+    # Set when startup silence saw 0x16C stop before the control loop began.
+    self.stock_power_cleared = False
     self.fvcm_hud_raw = None
     self.fvcm_hud_updated_nanos = 0
     self.fvcm_hud_raws: list[tuple[bytes, int]] = []
@@ -101,11 +106,45 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"] == 3
       self.eps_ctrl_sts = int(cp.vl["EPS_HSC2_FrP03"]["ChLKACtrlStsHSC2"])
 
-    # Cruise state
-    acc_state = cp.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"]
-    self.acc_state = int(acc_state)
-    ret.cruiseState.speed = cp.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"] * CV.KPH_TO_MS
-    if non_ev:
+    # Cruise state. Preserve only the driver's last factory gap selection across radar handover.
+    # Bus 0 excludes our TX echoes. A missing frame is not a new selection.
+    if non_ev and self.CP.openpilotLongitudinalControl:
+      levels = cp.vl_all["RADAR_HSC2_FrP02"]["ACCDrvrSeldTrgtDistLvl_RadarHSC2"]
+      for (data, _), level in zip(cp.message_states[0x246].raws, levels, strict=True):
+        if len(data) == 8 and 0 <= level <= 5:  # 0 = no gap set, 6 and 7 reserved
+          self.stock_distance_level = int(level)
+      acc_state = 0
+      self.acc_state = 0
+    else:
+      acc_state = cp.vl["RADAR_HSC2_FrP00"]["ACCSysSts_RadarHSC2"]
+      self.acc_state = int(acc_state)
+      ret.cruiseState.speed = cp.vl["RADAR_HSC2_FrP02"]["ACCDrvrSelTrgtSpd_RadarHSC2"] * CV.KPH_TO_MS
+    if non_ev and self.CP.openpilotLongitudinalControl:
+      # Radar is silenced, so its ACC state is not the cruise state. The gateway On bit is the
+      # main switch seen with the stock ACC. pcmCruise is false, so enabled stays false and
+      # SET/RES engage openpilot through buttonEnable.
+      self.cruise_buttons_msg = copy.copy(cp.vl["GW_HSC2_FrP04"])
+      ret.cruiseState.available = self.cruise_buttons_msg["CCSwStsOnSwA_h2HSC2"] == 1
+      ret.cruiseState.enabled = False
+      # longcontrol stays in stopping while cruise standstill is true, even after
+      # the lead leaves and shouldStop clears. Route 156 held -2.0 m/s^2 with
+      # resume set until the driver pressed the accelerator. This car auto-resumes,
+      # so leave cruise standstill false and let shouldStop hold the stop.
+      ret.cruiseState.standstill = False
+      # vCruise is written by card after this update, and cruiseState.speed is m/s.
+      # card fills the openpilot set speed once vCruise is known.
+      ret.cruiseState.speed = 0.0
+      self.acc_go_notifier = False
+      prev_cruise_buttons = self.cruise_buttons
+      self.cruise_buttons = {sig: int(self.cruise_buttons_msg[sig]) for sig in CRUISE_BUTTONS}
+      ret.buttonEvents = [ev for sig, btn in CRUISE_BUTTONS.items()
+                          for ev in create_button_events(self.cruise_buttons[sig], prev_cruise_buttons[sig], {1: btn})]
+      ret.accFaulted = cp_cam.vl["FVCM_HSC2_FrP02"]["TJAICASysFltStsHSC2"] != 0
+      self.lka_sys_status = int(cp_cam.vl["FVCM_HSC2_FrP03"]["LKASysStsHSC2"])
+      ret.stockFcw = False
+      ret.stockAeb = False
+      ret.stockRadarValid = False
+    elif non_ev:
       # MG HS (ZS-family ADAS): as in the original hs branch
       # stopping behind a lead goes Active -> 5 (Standstill Active) -> 6 (Standstill Wait, ~3 s later);
       # stay engaged there so openpilot can resume (keep in sync with safety)
@@ -160,33 +199,52 @@ class CarState(CarStateBase):
       ret.leftBlindspot = cp.vl["RDA_HSC1_P02"]["LBSDAndLCAWrnng_HS"] > 0
       ret.rightBlindspot = cp.vl["RDA_HSC1_P02"]["RBSDAndLCAWrnng_HS"] > 0
 
-      # Stock FCW / AEB. Seen while driving: AEB, pedestrian AEB and FCW display on (2), FCW sensitivity level 2,
-      # AEBMsgReq 1 ("unable to active AEB") for <1 s at ~48 km/h; 1/4/5 are only status messages, not AEB braking.
-      # In the car settings menu, FCW sensitivity 1/2/3 shows in FCWSnstvtLvl and turning AEB off sets
-      # AEBPedtrnDspCmd to 1; neither changes the warning or braking signals below
-      ret.stockFcw = cp.vl["RADAR_HSC2_FrP02"]["FCWrnngSts_RadarHSC2"] != 0  # warning level 1-3
-      ret.stockAeb = bool(cp.vl["RADAR_HSC2_FrP02"]["AEBMsgReqHSC2"] == 2 or  # radar: AEB active
-                          cp.vl["SCS_HSC2_FrP24"]["ChAEBDclReqRespHSC2"] == 1)  # ABS: AEB decel request honored
-
-      # fork: the stock radar's lead and the ACC's acceleration request, for openpilot's warning when the radar misses
-      # a lead the camera sees. The lead flag followed openpilot's lead on both cars (HS route 23: 146 of 152 samples,
-      # ZS routes 06/08: 347 of 357). The request matched the HS's acceleration; on the ZS 0x242 is all zeros and no
-      # bus 0 signal follows the car's acceleration (the radar likely talks to the ABS on a bus the harness can't
-      # see), so it is NaN there and openpilot uses the measured acceleration instead
-      ret.stockRadarValid = True
-      ret.stockRadarLead = cp.vl["RADAR_HSC2_FrP02"]["ACCObjDet_RadarHSC2"] == 1
-      if self.CP.carFingerprint == CAR.MG_HS:
-        ret.stockAccelRequest = float(cp.vl["RADAR_HSC2_FrP00"]["ACCAccReqValHSC2"])
-      else:
+      if self.CP.openpilotLongitudinalControl:
+        # Radar frames are ours or absent. Do not treat a stale stock AEB/FCW sample as a live warning.
+        ret.stockFcw = False
+        ret.stockAeb = False
+        ret.stockRadarValid = False
+        ret.stockRadarLead = False
         ret.stockAccelRequest = float('nan')
+      else:
+        # Stock FCW / AEB. Seen while driving: AEB, pedestrian AEB and FCW display on (2), FCW sensitivity level 2,
+        # AEBMsgReq 1 ("unable to active AEB") for <1 s at ~48 km/h; 1/4/5 are only status messages, not AEB braking.
+        # In the car settings menu, FCW sensitivity 1/2/3 shows in FCWSnstvtLvl and turning AEB off sets
+        # AEBPedtrnDspCmd to 1; neither changes the warning or braking signals below
+        ret.stockFcw = cp.vl["RADAR_HSC2_FrP02"]["FCWrnngSts_RadarHSC2"] != 0  # warning level 1-3
+        ret.stockAeb = bool(cp.vl["RADAR_HSC2_FrP02"]["AEBMsgReqHSC2"] == 2 or  # radar: AEB active
+                            cp.vl["SCS_HSC2_FrP24"]["ChAEBDclReqRespHSC2"] == 1)  # ABS: AEB decel request honored
+
+        # fork: the stock radar's lead and the ACC's acceleration request, for openpilot's warning when the radar misses
+        # a lead the camera sees. The lead flag followed openpilot's lead on both cars (HS route 23: 146 of 152 samples,
+        # ZS routes 06/08: 347 of 357). The request matched the HS's acceleration; on the ZS 0x242 is all zeros and no
+        # bus 0 signal follows the car's acceleration (the radar likely talks to the ABS on a bus the harness can't
+        # see), so it is NaN there and openpilot uses the measured acceleration instead
+        ret.stockRadarValid = True
+        ret.stockRadarLead = cp.vl["RADAR_HSC2_FrP02"]["ACCObjDet_RadarHSC2"] == 1
+        if self.CP.carFingerprint == CAR.MG_HS:
+          ret.stockAccelRequest = float(cp.vl["RADAR_HSC2_FrP00"]["ACCAccReqValHSC2"])
+        else:
+          ret.stockAccelRequest = float('nan')
 
     return ret
+
+  def update_button_enable(self, buttonEvents):
+    # MG HS engages the stock ACC with SET or RES, not with the speed switches
+    if not self.CP.pcmCruise:
+      for b in buttonEvents:
+        if b.type in (ButtonType.setCruise, ButtonType.resumeCruise) and not b.pressed:
+          return True
+      return False
+    return super().update_button_enable(buttonEvents)
 
   @staticmethod
   def get_can_parsers(CP):
     # the stock camera's HUD frame is read for faults and to replace the HUD; the steering frame is only for the LKA lamp
     cam_messages = [("FVCM_HSC2_FrP02", 0), ("FVCM_HSC2_FrP03", float('nan'))] if CP.carFingerprint in NON_EV_CAR else []
+    # Only listen for the original HUD before handover. It must never become a required message.
+    pt_messages = [("RADAR_HSC2_FrP02", float('nan'))] if CP.carFingerprint in NON_EV_CAR and CP.openpilotLongitudinalControl else []
     return {
-      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], 0),
+      Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, 0),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, 2),
     }

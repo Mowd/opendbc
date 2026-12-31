@@ -72,6 +72,13 @@ class CarControllerParams:
       # 15 km/h and above still need the full 3 Nm.
       self.STEER_MAX_LOOKUP = [5 * CV.KPH_TO_MS, 15 * CV.KPH_TO_MS], [160, self.STEER_MAX]
 
+  # openpilot longitudinal, m/s^2. Stock ACC on HS route 140 stayed within about -2.0..2.13;
+  # these match openpilot's usual limits and stay inside the DBC range of ACCAccReqValHSC2.
+  ACCEL_MAX = 2.0
+  ACCEL_MIN = -3.5
+  # Standstill Active / Wait on route 140 held this request
+  STANDSTILL_ACCEL = -2.0
+
 
 class MgFlags(IntFlag):
   # MG HS PHEV: has the HCU (0xAF, brake switch); the MG HS 1.5 ICE doesn't
@@ -82,6 +89,7 @@ class MgSafetyFlags(IntFlag):
   NON_EV = 1  # ICE/PHEV: gas from ECM (0xc9), brake from driver brake pressure (0x214)
   # 2 is the MG ZS on the fork's zs branch
   PHEV = 4  # MG HS PHEV: also the HCU brake switch (0xaf)
+  LONG = 8  # experimental openpilot longitudinal: radar silenced, 0x242/0x244/0x246 sent by openpilot
 
 
 NON_EV_CAR = {CAR.MG_HS}
