@@ -345,13 +345,9 @@ class TestOpenpilotLongCan(unittest.TestCase):
         self.power = True
         self.radar = True
         self.commands = []
-        self.reply = None
 
       def recv(self, wait_for_one=False):
         frames = []
-        if self.reply is not None:
-          frames.append(CanData(0x73C, self.reply, 0))
-          self.reply = None
         if self.radar:
           frames.append(CanData(0x242, radar, 0))
         if self.power:
@@ -360,25 +356,22 @@ class TestOpenpilotLongCan(unittest.TestCase):
 
       def send(self, msgs):
         sent.extend(msgs)
-        for msg in msgs:
-          # Subnet 1 is communication type 0x13. Stop 0x16C only after that command.
-          if msg.address == 0x734 and msg.dat.startswith(b"\x03\x28\x03\x13"):
-            self.reply = bytes.fromhex("026803aaaaaaaaaa")
-            self.power = False
 
     state = BusState()
 
     def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
       state.commands.append(com_cont_req)
       state.radar = False
+      if com_cont_req == b"\x28\x83\x03":
+        state.power = False
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
       counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
     self.assertEqual(state.commands, [b"\x28\x83\x01", b"\x28\x83\x03"])
-    self.assertTrue(any(msg.address == 0x734 and msg.dat.startswith(b"\x03\x28\x03\x13") for msg in sent))
     self.assertFalse(any(msg.dat.startswith(b"\x02\x10\x02") or msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
+    self.assertFalse(any(msg.address == 0x734 and len(msg.dat) > 3 and msg.dat[1] == 0x28 for msg in sent))
     self.assertEqual(counts[0x242], 0)
     self.assertEqual(counts[0x16C], 0)
 
@@ -388,7 +381,7 @@ class TestOpenpilotLongCan(unittest.TestCase):
         return [[]]
 
       def send(self, msgs):
-        raise AssertionError("subnet silence should not run when 0x16C already stopped")
+        raise AssertionError("extra radar commands should not run when 0x16C already stopped")
 
     bus = BusState()
     commands = []
@@ -406,30 +399,27 @@ class TestOpenpilotLongCan(unittest.TestCase):
   def test_silence_keeps_going_when_stock_power_frame_never_stops(self):
     coast = bytes.fromhex("06a03960ffffffff")
 
-    class BusState:
-      def __init__(self):
-        self.reply = None
+    sent = []
 
+    class BusState:
       def recv(self, wait_for_one=False):
-        frames = [CanData(0x16C, coast, 0)]
-        if self.reply is not None:
-          frames.append(CanData(0x73C, self.reply, 0))
-          self.reply = None
-        return [frames]
+        return [[CanData(0x16C, coast, 0)]]
 
       def send(self, msgs):
-        for msg in msgs:
-          if msg.address == 0x734 and msg.dat[1] in (0x10, 0x28):
-            self.reply = bytes.fromhex("037f3131aaaaaaaa")
+        sent.extend(msgs)
 
     state = BusState()
+    commands = []
 
     def fake_disable(can_recv, can_send, bus=0, addr=0x734, sub_addr=None, com_cont_req=b"", timeout=0.1, retry=10):
+      commands.append(com_cont_req)
       return True
 
     with patch("opendbc.car.mg.interface.disable_ecu", side_effect=fake_disable):
       counts = silence_radar_for_longitudinal(state.recv, state.send, observe_s=0.02)
 
+    self.assertEqual(commands, [b"\x28\x83\x01", b"\x28\x83\x03"])
+    self.assertFalse(any(msg.dat.startswith(b"\x02\x10\x02") or msg.dat.startswith(b"\x02\x11\x01") for msg in sent))
     self.assertGreater(counts[0x16C], 0)
     self.assertEqual(counts[0x242], 0)
 
